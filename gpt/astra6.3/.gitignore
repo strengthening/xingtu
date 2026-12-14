@@ -1,0 +1,11 @@
+node_modules/
+data/raw/
+public/sky/
+dist/
+output/
+.playwright-cli/
+.DS_Store
+*.tsbuildinfo
+.venv/
+__pycache__/
+.pnpm-store/

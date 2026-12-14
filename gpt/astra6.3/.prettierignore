@@ -1,0 +1,6 @@
+pnpm-lock.yaml
+public/
+data/
+dist/
+output/
+.playwright-cli/
