@@ -16,6 +16,7 @@ import {
   apparentIcrs,
   apparentIcrsBatch,
   buildSkyFrame,
+  spaceMotion,
   type StarMotion,
 } from '../src/astro/astrometry';
 import { DEG, MAS, RAD } from '../src/astro/constants';
@@ -62,12 +63,17 @@ function separationDeg(az1: number, alt1: number, az2: number, alt2: number): nu
   return Math.acos(dot) * RAD;
 }
 
-function motionOf(entry: { pmRa: number; pmDec: number; parallax: number }): StarMotion {
+function motionOf(entry: {
+  pmRa: number;
+  pmDec: number;
+  parallax: number;
+  radialVelocity?: number;
+}): StarMotion {
   return {
     pmRa: entry.pmRa * MAS,
     pmDec: entry.pmDec * MAS,
     parallax: entry.parallax * MAS,
-    radialVelocity: 0,
+    radialVelocity: entry.radialVelocity ?? 0,
   };
 }
 
@@ -77,6 +83,7 @@ function horizontalOf(entry: {
   pmRa: number;
   pmDec: number;
   parallax: number;
+  radialVelocity?: number;
 }) {
   const { az, alt } = apparentHorizontal(
     frame,
@@ -151,6 +158,46 @@ describe('apparent star positions', () => {
       const drift = Math.hypot(out[j] - single[0], out[j + 1] - single[1], out[j + 2] - single[2]);
       expect(drift, `star ${i}`).toBeLessThan(1e-12);
     }
+  });
+});
+
+describe('space motion', () => {
+  /** km/s per AU/yr, the factor that turns a radial velocity into a distance rate. */
+  const K = 4.740470446;
+
+  it('scales the distance by v_r * parallax, with the parallax in radians', () => {
+    const sirius = reference.stars.Sirius;
+    const u0 = radecToVec(sirius.ra * DEG, sirius.dec * DEG);
+    // Without proper motion the returned vector is u0 * scale, so its length
+    // is the scale factor itself.
+    const radialOnly: StarMotion = {
+      pmRa: 0,
+      pmDec: 0,
+      parallax: sirius.parallax * MAS,
+      radialVelocity: sirius.radialVelocity,
+    };
+    const moved = spaceMotion(u0, radialOnly, frame.years);
+    const scale = Math.hypot(moved[0], moved[1], moved[2]);
+    expect(scale).toBeCloseTo(
+      1 + ((radialOnly.radialVelocity * radialOnly.parallax) / K) * frame.years,
+      12,
+    );
+    // Sirius recedes at 5.5 km/s from 2.6 pc: a quarter of a century changes
+    // its distance by parts in 1e5, never by a factor of ten.
+    const full = spaceMotion(u0, motionOf(sirius), frame.years);
+    const fullScale = Math.hypot(full[0], full[1], full[2]);
+    expect(fullScale).toBeGreaterThan(1 - 1e-4);
+    expect(fullScale).toBeLessThan(1 + 1e-4);
+  });
+
+  it('leaves the direction alone, whatever the radial velocity', () => {
+    const sirius = reference.stars.Sirius;
+    const u0 = radecToVec(sirius.ra * DEG, sirius.dec * DEG);
+    const still = apparentIcrs(frame, u0, { ...motionOf(sirius), radialVelocity: 0 });
+    const moving = apparentIcrs(frame, u0, motionOf(sirius));
+    const drift = Math.hypot(still[0] - moving[0], still[1] - moving[1], still[2] - moving[2]);
+    // 1e-7 rad is 0.02"; the radial velocity only rescales the parallax term.
+    expect(drift).toBeLessThan(1e-7);
   });
 });
 

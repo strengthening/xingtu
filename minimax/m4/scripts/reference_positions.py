@@ -35,6 +35,7 @@ STARS = {
         "pmRa": -546.01,  # mas/yr, already multiplied by cos(dec)
         "pmDec": -1223.08,  # mas/yr
         "parallax": 379.21,  # mas
+        "radialVelocity": -5.5,  # km/s
         "vmag": -1.44,
     },
     "Canopus": {
@@ -44,6 +45,7 @@ STARS = {
         "pmRa": 19.99,
         "pmDec": 23.67,
         "parallax": 10.43,
+        "radialVelocity": 20.3,
         "vmag": -0.62,
     },
     "Arcturus": {
@@ -53,6 +55,7 @@ STARS = {
         "pmRa": -1093.45,
         "pmDec": -1999.34,
         "parallax": 88.85,
+        "radialVelocity": -5.19,
         "vmag": -0.05,
     },
 }
@@ -102,6 +105,7 @@ def main() -> None:
             pm_ra_cosdec=entry["pmRa"] * u.mas / u.yr,
             pm_dec=entry["pmDec"] * u.mas / u.yr,
             distance=Distance(parallax=entry["parallax"] * u.mas),
+            radial_velocity=entry["radialVelocity"] * u.km / u.s,
             obstime=Time("J2000"),
             frame="icrs",
         )

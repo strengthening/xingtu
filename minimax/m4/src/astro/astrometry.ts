@@ -12,16 +12,7 @@
  * zoom.
  */
 
-import {
-  ARCSEC,
-  AU_KM,
-  C_KM_S,
-  DAY,
-  EARTH_OMEGA,
-  EARTH_RADIUS_KM,
-  J2000,
-  JULIAN_YEAR,
-} from './constants';
+import { AU_KM, C_KM_S, DAY, EARTH_OMEGA, EARTH_RADIUS_KM, J2000, JULIAN_YEAR } from './constants';
 import {
   celestialFrame,
   greenwichApparentSiderealTime,
@@ -45,7 +36,11 @@ import type { TimeContext } from './time';
 
 /** WGS84 first eccentricity squared. */
 const WGS84_E2 = 6.69437999014e-3;
-/** km s^-1 yr AU^-1: turns a radial velocity into a fractional distance rate. */
+/**
+ * km/s per AU/yr. A distance in AU is 1 / parallax(radians), so
+ * `radialVelocity * parallax / 4.74047` is the fractional change of the
+ * distance per year.
+ */
 const RADIAL_VELOCITY_FACTOR = 4.740470446;
 
 export interface Observer {
@@ -168,7 +163,7 @@ export function spaceMotion(u0: Vec3, motion: StarMotion, years: number): Vec3 {
   const mdec = motion.pmDec * years;
   const scale =
     motion.parallax > 0
-      ? 1 + ((motion.radialVelocity * (motion.parallax / ARCSEC)) / RADIAL_VELOCITY_FACTOR) * years
+      ? 1 + ((motion.radialVelocity * motion.parallax) / RADIAL_VELOCITY_FACTOR) * years
       : 1;
   return [
     u0[0] * scale - sa * mra - sd * ca * mdec,

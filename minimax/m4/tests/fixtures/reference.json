@@ -22,10 +22,11 @@
       "pmRa": -546.01,
       "pmDec": -1223.08,
       "parallax": 379.21,
+      "radialVelocity": -5.5,
       "vmag": -1.44,
-      "azimuth": 228.64259948801052,
-      "altitude": 25.380122633891684,
-      "refractedAltitude": 25.4128742048588
+      "azimuth": 228.64259930376838,
+      "altitude": 25.380122118131293,
+      "refractedAltitude": 25.412873689850155
     },
     "Canopus": {
       "hip": 30438,
@@ -34,10 +35,11 @@
       "pmRa": 19.99,
       "pmDec": 23.67,
       "parallax": 10.43,
+      "radialVelocity": 20.3,
       "vmag": -0.62,
-      "azimuth": 207.98908730256494,
-      "altitude": -4.770890460073167,
-      "refractedAltitude": -4.595934484319508
+      "azimuth": 207.98908730254678,
+      "altitude": -4.7708904613220176,
+      "refractedAltitude": -4.595934485569073
     },
     "Arcturus": {
       "hip": 69673,
@@ -46,10 +48,11 @@
       "pmRa": -1093.45,
       "pmDec": -1999.34,
       "parallax": 88.85,
+      "radialVelocity": -5.19,
       "vmag": -0.05,
-      "azimuth": 84.00222018324472,
-      "altitude": 28.55070103678467,
-      "refractedAltitude": 28.57930067441194
+      "azimuth": 84.0022204134067,
+      "altitude": 28.55070104601975,
+      "refractedAltitude": 28.579300683636156
     }
   },
   "bodies": {
