@@ -73,6 +73,8 @@ export function createGpu(canvas: HTMLCanvasElement, catalog: Catalog, invalidat
     },
     invalidate,
   )
+  // Bright stars must be drawn and pickable in the very first interactive frame.
+  stream.cache.set(0, { data: catalog.bright, handle: upload(g, catalog.bright), used: 0 })
   let visible: ReturnType<typeof stream.select> = []
   function render(p: Projection, f: Frame, state: State, bodies: Planet[], dpr: number) {
     const gl = g!

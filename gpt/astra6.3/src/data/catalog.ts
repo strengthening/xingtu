@@ -31,10 +31,11 @@ export function decode(a: Float32Array, index: number): Star {
   }
 }
 export async function openCatalog() {
-  const [manifest, groups, labels, stars, eop]: [
+  const [manifest, groups, labels, stars, eop, bright]: [
     Manifest,
     Record<Culture, Group[]>,
     string[][],
+    Float32Array,
     Float32Array,
     Float32Array,
   ] = await Promise.all([
@@ -43,8 +44,13 @@ export async function openCatalog() {
     resource('names.json').then((r) => r.json()),
     floats('named.bin'),
     floats('eop.bin'),
+    floats('0.bin'),
   ])
-  if (manifest.stride !== STRIDE * 4 || labels.length * STRIDE !== stars.length)
+  if (
+    manifest.stride !== STRIDE * 4 ||
+    labels.length * STRIDE !== stars.length ||
+    bright.length !== manifest.counts[0] * STRIDE
+  )
     throw Error('星表格式不符，请重新运行 pnpm data:build')
   const named = labels
     .map(([name, alias], i) => ({ ...decode(stars, i), name, alias }))
@@ -69,6 +75,7 @@ export async function openCatalog() {
   }
   return {
     tiles,
+    bright,
     named,
     byHip,
     byId,
