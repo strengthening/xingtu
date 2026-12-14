@@ -21,7 +21,7 @@ import {
   type SkyFrame,
 } from '../astro/astrometry';
 import { NATURAL_DARK_SKY, airMass, skyBrightness, type SkyBrightness } from '../astro/atmosphere';
-import { matMul, vecToRadec, type Vec3 } from '../astro/mat3';
+import { matApply, matMul, matTranspose, vecToRadec, type Vec3 } from '../astro/mat3';
 import {
   maxProjectedRadius,
   offsetToPixel,
@@ -304,6 +304,9 @@ export class SkyRenderer {
   private readonly figures = new Map<string, FigureArcs>();
   private readonly namesByHip = new Map<number, NamedStar>();
   private sprites: BodySprite[] = [];
+  /** The body each sprite was built for, in the same order. */
+  private spriteBodies: SolarSystemBodyState[] = [];
+  private groundShown = false;
   private width = 1;
   private height = 1;
 
@@ -520,13 +523,16 @@ export class SkyRenderer {
     if (state.culture) this.addFigures(frame, viewport, cosCone, state.culture, lineFade);
     const lineQuads = this.lineLayer.draw(this.lines, width, height);
 
-    this.sprites = state.planets
-      ? this.buildSprites(frame, viewport, scale, extinction, sunHor)
-      : [];
+    this.sprites = [];
+    this.spriteBodies.length = 0;
+    if (state.planets) {
+      this.sprites = this.buildSprites(frame, viewport, scale, extinction, sunHor);
+    }
     if (this.sprites.length > 0) {
       this.solarSystemLayer.draw(this.sprites, width, height, scale);
     }
 
+    this.groundShown = state.ground;
     if (state.ground) {
       this.skyLayer.drawGround(skyParams, frame.horToView);
       this.horizonLines.clear();
@@ -580,6 +586,7 @@ export class SkyRenderer {
       const offset = horizontalViewOffset(frame, hor);
       const pixel = offsetToPixel(offset[0], offset[1], offset[2], viewport);
       if (!pixel) continue;
+      this.spriteBodies.push(body);
       // The stereographic scale varies across a wide field, so the disc is
       // sized with the local scale at the body's own position.
       const x = (pixel[0] - viewport.width / 2) / scale;
@@ -628,6 +635,12 @@ export class SkyRenderer {
     if (!view) return null;
 
     const frame = this.frame;
+    if (this.groundShown) {
+      // The ground is drawn over everything below the horizon, so there is
+      // nothing to pick there.
+      const horizontal = matApply(matTranspose(frame.horToView), view);
+      if (horizontal[2] < 0) return null;
+    }
     const scale = projectionScale(viewport);
     const x = (px - viewport.width / 2) / scale;
     const y = (py - viewport.height / 2) / scale;
@@ -639,7 +652,7 @@ export class SkyRenderer {
       const pixel = offsetToPixel(sprite.offset[0], sprite.offset[1], sprite.offset[2], viewport);
       if (!pixel) continue;
       if (Math.hypot(pixel[0] - px, pixel[1] - py) > sprite.radius + PICK_RADIUS_PX) continue;
-      const body = this.bodies[i];
+      const body = this.spriteBodies[i];
       const hor = bodyHorizontalDirection(frame.eqToHor, body.direction);
       return {
         kind: 'body',
