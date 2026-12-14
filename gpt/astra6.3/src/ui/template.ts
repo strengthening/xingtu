@@ -149,7 +149,7 @@ export function template() {
  <p><a href="https://github.com/Stellarium/stellarium/tree/master/skycultures">Stellarium 天区文化</a><br>现代星座由 Stellarium 团队整理，中国星官由 Karrie Berglund、Sun Shuwei等整理。提取星名和连线，补充中文译名。<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></p>
  <p><a href="https://alasky.cds.unistra.fr/2MASS/Color/properties">2MASS 近红外 J/H/K HiPS</a><br>UMass 与 IPAC/Caltech，NASA 和 NSF 资助。CDS 的 A. Oberto 与 T. Boch 制作，© CNRS/Unistra，<a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>。显示时调整亮度与色调。</p>
  <p><a href="https://maia.usno.navy.mil/">USNO / IERS finals2000A</a> 地球定向参数，Distribution Statement A，允许公开分发。</p>
- <p>星图代码及 <a href="https://github.com/cosinekitty/astronomy">Astronomy Engine</a> 使用 MIT 许可。图标来自 <a href="https://lucide.dev/license">Lucide</a>（ISC / MIT）。</p></div>`,
+ <p>星图代码及 <a href="https://github.com/cosinekitty/astronomy">Astronomy Engine</a> 使用 MIT 许可。图标来自 <a href="/LUCIDE-LICENSE.txt">Lucide</a>（ISC / MIT）。</p></div>`,
  )}
  <section hidden id="results" class="panel glass"></section>
  <section hidden id="card" class="panel glass"><header><div><small id="type"></small><h2 id="name"></h2></div><button class="close" aria-label="关闭">${icon('X', 18)}</button></header><div id="rows"></div><button class="primary" id="follow"></button></section>

@@ -52,7 +52,7 @@ function upload(g: GL, data: Float32Array) {
   return { buffer, vao }
 }
 export function magLimit(fov: number) {
-  return clamp(7.65 + 4.7 * Math.log10(74 / fov), 6.25, 17)
+  return clamp(7.65 + 4.7 * Math.log10(74 / fov), 6.25, 21)
 }
 export function createGpu(canvas: HTMLCanvasElement, catalog: Catalog, invalidate: () => void) {
   const g = canvas.getContext('webgl2', {

@@ -42,7 +42,11 @@ it('agrees with Stellarium Web Engine on Sirius, Shanghai, no refraction', () =>
 it('keeps apparent positions within one arcsecond of independent ERFA eraAtco13', () => {
   const frame = environment(ms, site, { dut1: 0.008645, xp: 0.136, yp: 0.202 })
   const v = horizontal(sirius, frame)
-  const separation = (Math.acos(dot(v, sphere(145.3429664211, 34.3491043363))) / DEG) * 3600
+  // A chord retains resolution at sub-arcsecond separation; acos(dot)
+  // can round out of its domain for nearly coincident directions.
+  const ref = sphere(145.3429664211, 34.3491043363)
+  const separation =
+    ((2 * Math.atan2(Math.hypot(...add(v, ref, -1)), Math.hypot(...add(v, ref)))) / DEG) * 3600
   expect(separation).toBeLessThan(1)
   expect(dot(icrs(v, frame), direction)).toBeGreaterThan(0.9999999)
 })
@@ -58,4 +62,11 @@ it('computes the topocentric Sun, Moon and seven other planets', () => {
   expect(objects[1].distance).toBeGreaterThan(350000)
   for (const p of objects) expect(dot(p.h, p.h)).toBeCloseTo(1, 10)
   expect(temperature(0.65)).toBeCloseTo(5778, -2)
+})
+
+it('applies a second DUT1 solution at the same terrestrial time', () => {
+  const initial = environment(ms, site, { dut1: 0, xp: 0, yp: 0 })
+  const corrected = environment(ms, site, { dut1: 0.5, xp: 0, yp: 0 })
+  const angle = (Math.acos(dot(initial.basis[1], corrected.basis[1])) / DEG) * 3600
+  expect(angle).toBeCloseTo(7.5205, 3)
 })

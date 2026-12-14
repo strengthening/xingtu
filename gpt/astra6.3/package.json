@@ -8,6 +8,7 @@
   "scripts": {
     "data:fetch": "python3 scripts/fetch.py",
     "data:build": "python3 scripts/prepare.py",
+    "data:check": "python3 scripts/check.py",
     "data:ensure": "test -f public/sky/index.json || (pnpm data:fetch && pnpm data:build)",
     "dev": "pnpm data:ensure && vite",
     "build": "pnpm data:ensure && tsc --noEmit && vite build",

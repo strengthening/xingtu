@@ -57,11 +57,13 @@ const velocity = (p: StateVector): Vec => [p.vx, p.vy, p.vz]
 
 export function environment(ms: number, site: Site, eop?: Eop) {
   const time = new AstroTime(new Date(ms))
-  time.ut += (eop?.dut1 ?? 0) / 86400
+  // Astronomy Engine caches sidereal time by TT alone. Apply UT1-UTC
+  // explicitly, so comparing two EOP solutions at one TT is deterministic.
+  const rotation = ((eop?.dut1 ?? 0) * 360 * 1.0027378119113546) / 86400
   // Keep ephemeris time independent of measured Earth rotation.
   if (ms >= Date.UTC(2017, 0, 1)) time.tt = ms / 86400000 - 10957.5 + 69.184 / 86400
-  const observer = new Observer(site.lat, site.lon, 0)
-  const gast = SiderealTime(time) * 15
+  const observer = new Observer(site.lat, site.lon + rotation, 0)
+  const gast = SiderealTime(time) * 15 + rotation
   const rot = Rotation_EQJ_EQD(time).rot as Basis
   const xp = ((eop?.xp ?? 0) * DEG) / 3600,
     yp = ((eop?.yp ?? 0) * DEG) / 3600
