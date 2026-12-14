@@ -1,0 +1,48 @@
+{
+  "name": "xingtu",
+  "private": true,
+  "version": "0.1.0",
+  "description": "星图 xingtu —— 浏览器端星空 / 天象仪（类 Stellarium Web）",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "pnpm typecheck && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "data:fetch": "tsx scripts/fetch-data.ts",
+    "data:tables": "tsx scripts/build-tables.ts",
+    "data:stars": "tsx scripts/build-stars.ts",
+    "data:sky": "tsx scripts/build-sky.ts",
+    "data:verify": "tsx scripts/verify-data.ts",
+    "data": "pnpm data:fetch && pnpm data:tables && pnpm data:stars && pnpm data:sky",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"
+  },
+  "dependencies": {
+    "@preact/signals": "^2.12.0",
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.28.0",
+    "@eslint/js": "^10.0.1",
+    "@preact/preset-vite": "^2.10.6",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.75.0",
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
+  }
+}

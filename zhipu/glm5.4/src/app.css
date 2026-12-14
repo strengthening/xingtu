@@ -1,0 +1,45 @@
+:root {
+  color-scheme: dark;
+  --bg: #04060c;
+  --fg: #e8edf7;
+  --accent: #7fb4ff;
+  font-family:
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Noto Sans CJK SC',
+    'Microsoft YaHei',
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+#app {
+  height: 100%;
+}
+
+.boot {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.boot h1 {
+  color: var(--accent);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}

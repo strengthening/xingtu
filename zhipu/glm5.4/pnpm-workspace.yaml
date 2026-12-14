@@ -1,0 +1,12 @@
+# pnpm 项目设置（pnpm 12）。
+#
+# minimumReleaseAgeExclude：pnpm 默认不解析“过新”的版本，这里只豁免两个
+# 已核对过的工具链包。
+#
+# allowBuilds：pnpm 11+ 默认不执行任何依赖的安装脚本，只放行 esbuild
+# （它需要 postinstall 来校验/链接平台二进制）。
+minimumReleaseAgeExclude:
+  - prettier@3.10.3
+  - vite@8.4.3
+allowBuilds:
+  esbuild: true
