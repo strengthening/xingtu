@@ -1,0 +1,93 @@
+{
+  "source": "astropy 6.0.1 (ERFA / IAU 2006 precession, IAU 2000A nutation)",
+  "note": "Airless apparent topocentric horizontal coordinates, azimuth from north through east.",
+  "utc": "2026-01-15T18:00:00Z",
+  "observer": {
+    "lat": 31.23,
+    "lon": 121.47,
+    "height": 0.0
+  },
+  "eop": {
+    "mjdUtc": 61055.75,
+    "ut1MinusUtc": 0.0725574,
+    "xp": 0.09758025000000001,
+    "yp": 0.34159875,
+    "ttMinusUtc": 69.18401420116425
+  },
+  "stars": {
+    "Sirius": {
+      "hip": 32349,
+      "ra": 101.28715539,
+      "dec": -16.71611582,
+      "pmRa": -546.01,
+      "pmDec": -1223.08,
+      "parallax": 379.21,
+      "vmag": -1.44,
+      "azimuth": 228.64259948801052,
+      "altitude": 25.380122633891684,
+      "refractedAltitude": 25.4128742048588
+    },
+    "Canopus": {
+      "hip": 30438,
+      "ra": 95.9879578,
+      "dec": -52.69566046,
+      "pmRa": 19.99,
+      "pmDec": 23.67,
+      "parallax": 10.43,
+      "vmag": -0.62,
+      "azimuth": 207.98908730256494,
+      "altitude": -4.770890460073167,
+      "refractedAltitude": -4.595934484319508
+    },
+    "Arcturus": {
+      "hip": 69673,
+      "ra": 213.9153001,
+      "dec": 19.1824103,
+      "pmRa": -1093.45,
+      "pmDec": -1999.34,
+      "parallax": 88.85,
+      "vmag": -0.05,
+      "azimuth": 84.00222018324472,
+      "altitude": 28.55070103678467,
+      "refractedAltitude": 28.57930067441194
+    }
+  },
+  "bodies": {
+    "sun": {
+      "azimuth": 75.65064894442514,
+      "altitude": -62.05831628866861
+    },
+    "moon": {
+      "azimuth": 105.39997855763106,
+      "altitude": -33.571368851140136
+    },
+    "mercury": {
+      "azimuth": 83.1663474760746,
+      "altitude": -60.01684133026102
+    },
+    "venus": {
+      "azimuth": 74.38895025671722,
+      "altitude": -64.37358751640295
+    },
+    "mars": {
+      "azimuth": 79.23115313100348,
+      "altitude": -61.40276739898442
+    },
+    "jupiter": {
+      "azimuth": 263.109732223754,
+      "altitude": 57.09907783811352
+    },
+    "saturn": {
+      "azimuth": 306.94476282683235,
+      "altitude": -49.0684860847702
+    },
+    "uranus": {
+      "azimuth": 287.4014520651971,
+      "altitude": 8.894056059286495
+    },
+    "neptune": {
+      "azimuth": 306.65635551575866,
+      "altitude": -46.36207163678861
+    }
+  }
+}

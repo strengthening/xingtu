@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.vite/
+
+# Raw downloads and generated sky data are binary or huge; never reformat them.
+data/
+public/sky/
+public/hips/
+
+pnpm-lock.yaml
+*.log

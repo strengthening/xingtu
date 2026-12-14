@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.vite/
+
+# Raw downloads and generated sky data never enter git.
+data/raw/
+public/sky/
+public/hips/
+
+*.log
+.DS_Store
