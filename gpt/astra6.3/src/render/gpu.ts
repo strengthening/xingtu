@@ -105,7 +105,10 @@ export function createGpu(canvas: HTMLCanvasElement, catalog: Catalog, invalidat
         gl.uniform3fv(u('moon'), moon)
         gl.uniform3fv(u('sun'), sun)
         gl.uniform1f(u('phase'), phase)
-        gl.uniform1f(u('galaxy'), state.milky ? state.galaxy : 0)
+        gl.uniform1f(
+          u('galaxy'),
+          state.milky ? state.galaxy * clamp(Math.pow(state.fov / 3, 0.36), 0.18, 1) : 0,
+        )
         gl.uniform1i(u('order'), survey.order)
         gl.uniform2iv(u('lookup[0]'), survey.lookup)
         gl.drawArrays(gl.TRIANGLES, 0, 3)

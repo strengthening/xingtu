@@ -8,7 +8,7 @@ export interface View {
 }
 export const DEG = Math.PI / 180
 export const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
-export const wrap = (deg: number) => ((deg % 360) + 360) % 360
+export const wrap = (deg: number) => (deg >= 0 && deg < 360 ? deg : ((deg % 360) + 360) % 360)
 export function dot(a: Vec, b: Vec) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -65,4 +65,22 @@ export class Projection {
   inside([x, y]: Point, pad = 0) {
     return x >= -pad && x <= this.w + pad && y >= -pad && y <= this.h + pad
   }
+}
+
+// Solve the two horizontal mount angles for a fixed world ray at a new pixel.
+// Near the zenith a roll-free mount cannot reach every requested pixel.
+export function pin(view: View, projection: Projection, anchor: Vec, x: number, y: number): Point {
+  const local = apply(projection.axes, projection.ray(x, y))
+  const [r, u, z] = local
+  const angle = Math.atan2(u, z)
+  const a = Math.asin(clamp(anchor[2] / Math.hypot(u, z), -1, 1))
+  const candidates = [a - angle, Math.PI - a - angle].map((t) => wrap(t / DEG + 180) - 180)
+  const alt = candidates.reduce((best, v) =>
+    Math.abs(v - view.alt) < Math.abs(best - view.alt) ? v : best,
+  )
+  const del = Math.atan2(r, z * Math.cos(alt * DEG) - u * Math.sin(alt * DEG)) / DEG
+  const az = angles(anchor)[0] - del
+  if (Math.abs(wrap(az - view.az + 180) - 180) > 65 || !Number.isFinite(alt))
+    return [view.az, clamp(view.alt, -89.99, 89.99)]
+  return [wrap(az), clamp(alt, -89.99, 89.99)]
 }

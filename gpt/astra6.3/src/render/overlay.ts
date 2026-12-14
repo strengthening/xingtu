@@ -1,6 +1,7 @@
 import {
   apply,
   add,
+  scale as multiply,
   unit,
   dot,
   DEG,
@@ -64,6 +65,17 @@ export function overlay(
     marks: Label[] = []
   const occupied: Box[] = []
   const { w, h } = p
+  const narrow = w < 730
+  // Leave the persistent controls clear without reading layout during a frame.
+  const railHeight = narrow ? 146 : 178,
+    railY = h * (narrow ? 0.45 : 0.48)
+  occupied.push(
+    [0, railY - railHeight, narrow ? 58 : 85, railY + railHeight],
+    [w - (narrow ? 56 : 80), h - (narrow ? 282 : 276), w, h - 83],
+    [w / 2 - (narrow ? 156 : 270), h - 88, w / 2 + (narrow ? 156 : 270), h],
+    [0, 0, w, narrow ? 54 : 72],
+    [w - 115, h - 72, w, h],
+  )
   ctx.clearRect(0, 0, w, h)
   const allowed = (v: Vec) => !state.ground || v[2] >= 0
   function path(v: Vec, prev?: Point) {
@@ -76,12 +88,15 @@ export function overlay(
     const color = eq ? '130,161,242' : '78,206,193'
     ctx.lineWidth = 0.8
     ctx.strokeStyle = 'rgba(' + color + ',.32)'
-    const step = state.fov < 1 ? 0.25 : state.fov < 6 ? 1 : state.fov < 25 ? 5 : 15
+    const step =
+      [15, 5, 2, 1, 0.5, 0.25, 0.1, 0.05, 0.025, 0.01, 0.005, 0.002].find(
+        (v) => v <= state.fov * 0.24,
+      ) ?? 0.002
     const map = (lon: number, lat: number) => {
       const v = sphere(lon, lat)
       return eq ? apply(f.basis, v) : v
     }
-    const scaleStep = Math.min(2, Math.max(0.02, state.fov / 25))
+    const scaleStep = Math.min(2, Math.max(0.0004, state.fov / 25))
     // Restrict fine grids to a cap around the camera axis.
     const center = p.axes[2]
     const z = eq ? f.basis.reduce((sum, row, i) => sum + row[2] * center[i], 0) : center[2]
@@ -102,7 +117,8 @@ export function overlay(
     for (let axis = 0; axis < 2; axis++) {
       const start = axis ? low : lon0 - delta,
         end = axis ? high : lon0 + delta
-      for (let k = Math.ceil(start / step) * step; k < end; k += step) {
+      const spacing = axis ? step : Math.max(step, Math.ceil((end - start) / 48 / step) * step)
+      for (let k = Math.ceil(start / spacing) * spacing; k < end; k += spacing) {
         let prev: Point | undefined,
           marked = false
         const stop = axis ? lon0 + delta : high
@@ -118,7 +134,7 @@ export function overlay(
             const value = axis ? k : (k + 360) % 360
             marks.push({
               xy: prev,
-              title: eq && !axis ? +(value / 15).toFixed(2) + 'ʰ' : value + '°',
+              title: eq && !axis ? +(value / 15).toFixed(2) + 'ʰ' : +value.toFixed(3) + '°',
               kind: 'grid',
               font: 10,
               color: 'rgb(' + color + ')',
@@ -166,9 +182,8 @@ export function overlay(
             const count = Math.max(1, Math.ceil(Math.acos(clamp(dot(prev, v), -1, 1)) / 0.042))
             let xy: Point | undefined
             for (let i = 0; i <= count; i++) {
-              const t = i / count,
-                u = unit(add(prev, v, t / (1 - t || 1)))
-              const q = i === count ? v : u
+              const t = i / count
+              const q = unit(add(multiply(prev, 1 - t), v, t))
               if (allowed(q)) xy = path(q, xy)
             }
           }
@@ -195,7 +210,9 @@ export function overlay(
   ctx.strokeStyle = 'rgba(153,221,233,.48)'
   ctx.beginPath()
   let prev: Point | undefined
-  for (let i = 0; i <= 720; i++) prev = path(sphere(i / 2, 0), prev)
+  const arc = Math.min(180, p.radius / DEG + 1)
+  if (Math.abs(state.alt) < arc)
+    for (let i = 0; i <= 720; i++) prev = path(sphere(state.az - arc + (i * arc) / 360, 0), prev)
   ctx.stroke()
   const directions = ['北', '东北', '东', '东南', '南', '西南', '西', '西北']
   for (let i = 0; i < 8; i++) {

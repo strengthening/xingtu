@@ -59,7 +59,7 @@ def record(row, positions):
     if hip in positions:
         ra, dec = positions[hip]
     mag = float(row[20])
-    dist, bv = float(row[15] or 0), float(row[22] or 0.65)
+    dist, bv = float(row[15] or 0), float(row[22] or 99)
     a, d = float(row[26] or 0), float(row[27] or 0)
     rv = float(row[24] or 0)
     if not (0 <= ra < 360 and -90 <= dec <= 90 and -2 <= mag <= 20 and uid>1
@@ -84,6 +84,7 @@ def record(row, positions):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     groups, needed, names = cultures()
+    assert len(groups['modern']) == len(WEST)
     with (RAW/'hygdata_v41.csv').open(newline='') as fp:
         positions = {int(r['hip']): (math.degrees(float(r['rarad']))%360,
                                      math.degrees(float(r['decrad'])))
@@ -105,7 +106,10 @@ def main():
             name = names.get(hip, '')
             if hip == 32349:
                 name = '天狼星'
-            labels[int(row[0])] = [name, row[11] or ' '.join(w for w in (row[8] or row[9], row[10]) if w) if row[11] or row[8] or row[9] else '']
+            alias = row[11]
+            if not alias and (row[8] or row[9]):
+                alias = f'{row[8] or row[9]} {row[10]}'.strip()
+            labels[int(row[0])] = [name, alias]
         if n % 500000 == 0:
             print(f'Read {n:,} records', flush=True)
     manifest, named, hipindex = [], [], bytearray(130000*4)

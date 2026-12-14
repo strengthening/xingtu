@@ -152,6 +152,6 @@ export function solarSystem(f: Frame) {
 }
 export type Planet = ReturnType<typeof solarSystem>[number]
 export function earthState(f: Frame) {
-  const p = add(f.origin, position(BaryState(Body.Sun, f.time)), -1)
+  const p = add(position(BaryState(Body.Earth, f.time)), position(BaryState(Body.Sun, f.time)), -1)
   return { distance: Math.hypot(...p), direction: unit(p) }
 }

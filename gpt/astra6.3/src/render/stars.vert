@@ -39,7 +39,7 @@ void main(){
   gl_Position=vec4(2.,2.,2.,1.);gl_PointSize=1.;return;
  }
  gl_Position=vec4(p.xy*(2.*s/size)/denom,0.,1.);
- float extinction=air*(.18/(max(.035,alt)+.024)+light);
+ float extinction=air*(.18/(max(.035,abs(alt))+.024)+light);
  float mag=photo.y+extinction;
  float gain=limit-7.5;
  float b=mag-.68*gain;
@@ -48,5 +48,5 @@ void main(){
  core=.64+2.12*pow(strength,1.7)+.18*(1.-smoothstep(4.,7.,b));
  diameter=ceil((core*(5.+strength*14.))*dpr)/dpr;
  gl_PointSize=diameter*dpr;
- color=blackbody(photo.z);
+ color=photo.z==99.?vec3(1.):blackbody(photo.z);
 }

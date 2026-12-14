@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "astronomy-engine": "2.1.19",
-    "lucide": "^0.563.0"
+    "lucide": "^0.552.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

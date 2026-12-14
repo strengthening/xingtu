@@ -69,7 +69,7 @@ void main(){
  vec2 screen=(gl_FragCoord.xy-size*.5)/s;
  float q=2./(1.+dot(screen,screen));
  vec3 r=view*vec3(screen*q,q-1.);
- float h=max(0.,r.z);
+ float h=ground>.5?max(0.,r.z):abs(r.z);
  float day=smoothstep(-.25,.25,sun.z);
  float light=phase*smoothstep(-.05,.3,moon.z);
  vec3 col=mix(vec3(.017,.032,.081),vec3(.045,.094,.178),exp(-h*3.));

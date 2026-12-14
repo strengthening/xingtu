@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#050b19" />
+    <title>星图 · XINGTU</title>
+    <link rel="icon" href="/mark.svg" />
+  </head>
+  <body>
+    <main>
+      <canvas id="sky" aria-hidden="true"></canvas>
+      <canvas
+        id="map"
+        aria-label="交互星空，拖动旋转视角，滚轮缩放，点按查询"
+        tabindex="0"
+      ></canvas>
+      <div id="hud"></div>
+      <div id="toast" role="status">正在展开星图…</div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

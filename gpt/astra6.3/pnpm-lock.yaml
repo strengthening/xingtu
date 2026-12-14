@@ -12,8 +12,8 @@ importers:
         specifier: 2.1.19
         version: 2.1.19
       lucide:
-        specifier: ^0.563.0
-        version: 0.563.0
+        specifier: ^0.552.0
+        version: 0.552.0
     devDependencies:
       '@eslint/js':
         specifier: ^9.39.0
@@ -761,8 +761,8 @@ packages:
   lodash.merge@4.6.2:
     resolution: {integrity: sha512-0KpjqXRVvrYyCsX1swR/XTK0va6VQkQM6MNo7PqW77ByjAhoARA8EfrP1N4+KlKj8YS0ZUCtRT/YUuhyYDujIQ==}
 
-  lucide@0.563.0:
-    resolution: {integrity: sha512-2zBzDJ5n2Plj3d0ksj6h9TWPOSiKu9gtxJxnBAye11X/8gfWied6IYJn6ADYBp1NPoJmgpyOYP3wMrVx69+2AA==}
+  lucide@0.552.0:
+    resolution: {integrity: sha512-f9PSKLsd4TtGRnRnbqZ2IMKQ2tfCA/dwHaZHysmB3LAF8uRi2GB35iy6S/kjcdvglDrueUdpu50ZDBoB21WT2g==}
 
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
@@ -1652,7 +1652,7 @@ snapshots:
 
   lodash.merge@4.6.2: {}
 
-  lucide@0.563.0: {}
+  lucide@0.552.0: {}
 
   magic-string@0.30.21:
     dependencies:
