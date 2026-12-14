@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>星图 xingtu · 浏览器星空</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a0e19'/%3E%3Cpath d='M16 4l2.6 8.4L27 15l-8.4 2.6L16 26l-2.6-8.4L5 15l8.4-2.6z' fill='%23cfe0ff'/%3E%3C/svg%3E"
+    />
+    <meta
+      name="description"
+      content="浏览器端天象仪：立体投影、百万级星表、亚角秒天体测量、HiPS 银河背景。"
+    />
+  </head>
+  <body>
+    <canvas id="sky"></canvas>
+    <canvas id="labels"></canvas>
+    <div id="ui"></div>
+    <p class="hint">拖拽转动视角 · 滚轮缩放 · 点击天体查看详情 · 空格暂停时间</p>
+    <div id="loading">正在载入星表…</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
