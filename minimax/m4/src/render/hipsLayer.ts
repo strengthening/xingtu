@@ -46,6 +46,11 @@ void main() {
 }
 `;
 
+/** Survey values below this stay linear, so the wide-field look is unchanged. */
+const SURVEY_KNEE = 0.5;
+/** The survey never reaches full white, which leaves headroom for the stars. */
+const SURVEY_CEILING = 0.85;
+
 const FRAGMENT = /* glsl */ `#version 300 es
 precision highp float;
 
@@ -58,9 +63,17 @@ in float vExtinction;
 
 out vec4 outColor;
 
+const float KNEE = ${SURVEY_KNEE.toFixed(3)};
+const float CEILING = ${SURVEY_CEILING.toFixed(3)};
+
 void main() {
   vec3 c = texture(uTex, vUv).rgb;
-  outColor = vec4(max(c - uPedestal, 0.0) * (uGain * vExtinction), 1.0);
+  vec3 x = max(c - uPedestal, 0.0) * (uGain * vExtinction);
+  // Compress the highlights instead of clipping them. The survey is added to
+  // the sky, so a background that saturates to flat white would hide both the
+  // nebulosity it is showing and the stars drawn on top of it.
+  vec3 over = max(x - KNEE, 0.0);
+  outColor = vec4(min(x, vec3(KNEE)) + (CEILING - KNEE) * (1.0 - exp(-over / (CEILING - KNEE))), 1.0);
 }
 `;
 
