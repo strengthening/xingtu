@@ -8,7 +8,6 @@ import {
   npixOf,
   pixToVec,
   queryCone,
-  raDecToPixIndex,
   tileUvToVec,
   vecToPix,
 } from './healpix.ts';
@@ -238,17 +237,64 @@ describe('healpix', () => {
     }
   });
 
-  it('瓦片 UV 方向：左上为北偏东', () => {
-    const order = 5;
-    const p = raDecToPixIndex(order, 120 * DEG, 25 * DEG);
-    const left = tileUvToVec(order, p, 0.1, 0.5);
-    const right = tileUvToVec(order, p, 0.9, 0.5);
-    const top = tileUvToVec(order, p, 0.5, 0.1);
-    const bottom = tileUvToVec(order, p, 0.5, 0.9);
-    // 向右（u 增加）赤经减小：东在左
-    expect(raDecFromDir(right).ra).toBeLessThan(raDecFromDir(left).ra);
-    // 向下（v 增加）赤纬减小：北在上
-    expect(raDecFromDir(bottom).dec).toBeLessThan(raDecFromDir(top).dec);
+  it('瓦片 UV 方向：HiPS 约定（列 ↔ y，行 ↔ x）', () => {
+    const polarLat = Math.asin(2 / 3) / DEG;
+    const at = (ipix: number, u: number, v: number): [number, number] =>
+      lonLat(tileUvToVec(0, ipix, u, v));
+    const near = (got: [number, number], ra: number, dec: number): void => {
+      expect(got[0]).toBeCloseTo(ra, 6);
+      expect(got[1]).toBeCloseTo(dec, 6);
+    };
+    // 赤道面 4（中心 0°, 0°）：左下 = 南点、右下 = 北点、左上 = 东点、右上 = 西点
+    near(at(4, 0, 0), 0, -polarLat);
+    near(at(4, 1, 0), 315, 0);
+    near(at(4, 1, 1), 0, polarLat);
+    near(at(4, 0, 1), 45, 0);
+    // 赤道面 5（中心 90°, 0°）
+    near(at(5, 0, 0), 90, -polarLat);
+    near(at(5, 1, 0), 45, 0);
+    near(at(5, 1, 1), 90, polarLat);
+    near(at(5, 0, 1), 135, 0);
+    // 北极面 0（中心 45°, +41.8°）：右下角是北天极
+    near(at(0, 0, 0), 45, 0);
+    near(at(0, 1, 0), 0, polarLat);
+    near(at(0, 0, 1), 90, polarLat);
+    expect(tileUvToVec(0, 0, 1, 1)[2]).toBeCloseTo(1, 12);
+    // 中心与像素中心一致
+    for (let f = 0; f < 12; f++) expect(tileUvToVec(0, f, 0.5, 0.5)).toEqual(pixToVec(0, f));
+  });
+
+  it('瓦片编号与 CDS DSS colored 的文件名一致', () => {
+    // 这些瓦片文件（Norder1/Dir0/Npix{N}.jpg）里确实有对应的亮星，见下一个测试。
+    const tile = (ra: number, dec: number): number =>
+      vecToPix(1, dirFromRaDec(ra * DEG, dec * DEG)).ipix;
+    expect(tile(101.287, -16.716)).toBe(20); // 天狼星
+    expect(tile(78.634, -8.202)).toBe(22); // 参宿七
+    expect(tile(79.172, 46.0)).toBe(1); // 五车二（北极面）
+    expect(tile(88.79, 7.407)).toBe(23); // 参宿四
+  });
+
+  it('瓦片 UV 方向：与 CDS DSS colored 实际瓦片中的亮星位置一致', () => {
+    // 用 DSS colored HiPS（alasky.u-strasbg.fr/DSS/DSSColor）的瓦片图像核对：
+    // 下列亮星在指定瓦片的 512×512 图像里所处的像素位置（目视读图，±5 px ≈ ±0.3°）。
+    // 实际偏差 0.02°–0.11°。
+    const cases: Array<[number, number, number, number, number, number]> = [
+      // ipix(order 1), 列 px, 行 px, RA°, Dec°, 误差容限°
+      [22, 18, 272, 78.634, -8.202, 0.3], // 参宿七 Rigel
+      [22, 52, 428, 84.053, -1.201, 0.3], // 参宿二 Alnilam
+      [22, 76, 428, 83.017, -0.299, 0.3], // 参宿三 Mintaka
+      [22, 184, 498, 81.283, 6.35, 0.3], // 参宿五 Bellatrix
+      [20, 163, 420, 101.287, -16.716, 0.3], // 天狼星 Sirius
+      [1, 195, 400, 79.172, 46.0, 0.3], // 五车二 Capella（北极面）
+    ];
+    for (const [ipix, col, row, ra, dec, tol] of cases) {
+      const d = tileUvToVec(1, ipix, col / 512, row / 512);
+      const [gotRa, gotDec] = lonLat(d);
+      // 赤经差按赤纬缩放成角距
+      const dRa = (((gotRa - ra + 540) % 360) - 180) * Math.cos(dec * DEG);
+      const sep = Math.hypot(dRa, gotDec - dec);
+      expect(sep, `tile ${ipix} px (${col},${row})`).toBeLessThan(tol);
+    }
   });
 
   it('children / ancestor 关系一致', () => {

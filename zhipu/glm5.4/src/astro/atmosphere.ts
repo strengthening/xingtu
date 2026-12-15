@@ -186,7 +186,8 @@ export function skyBrightness(
   const moonUp = clamp(cond.moonAlt / DEG, -1, 90) >= -0.5;
   if (moonUp && cond.moonIlluminated > 0) {
     const xm = airmass(Math.max(cond.moonAlt, 0));
-    const scatter = (1 - 10 ** (-0.4 * k * x)) / (1 - 10 ** (-0.4 * k * 1)); // 视线方向散射柱，天顶为 1
+    // 视线方向散射柱，天顶为 1（k → 0 时极限为大气质量 x，直接相除会得到 0/0）
+    const scatter = k > 1e-6 ? (1 - 10 ** (-0.4 * k * x)) / (1 - 10 ** (-0.4 * k)) : x;
     moon =
       MOON_GLOW_LUMINANCE *
       cond.moonIlluminated *

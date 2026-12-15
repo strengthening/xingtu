@@ -7,9 +7,9 @@
 // Górski et al. 2005, ApJ 622, 759 的定义重新组织。
 // 像素编号采用 HEALPix 官方的嵌套（Nest）方案：
 //   ipix = face·nside² + Σ_k [ x_k << 2k | y_k << (2k+1) ]
-// 其中 x_k、y_k 是面内坐标的第 k 位（x 向东增加，y 向北增加）。
+// 其中 x_k、y_k 是面内坐标的第 k 位（赤道面上 x 沿东北方向增加，y 沿西北方向增加）。
 // 因此一个像素的 4 个子像素编号连续：4p、4p+1、4p+2、4p+3。
-// CDS 的 HiPS 瓦片文件名用的就是这套编号。
+// CDS 的 HiPS 瓦片文件名用的就是这套编号；瓦片图像的行列与面内坐标的对应见 tileUvToVec。
 //
 // 坐标系：输入输出都是 ICRS 方向的单位向量，x 指向赤经 0，z 指向北天极。
 
@@ -316,9 +316,14 @@ function dot(a: Vec3, b: Vec3): number {
 }
 
 /**
- * 图像瓦片内的点 → 单位向量。瓦片按天图惯例存储：上方为北、左方为东。
- * (u, v) ∈ [0,1]²，u 从左到右，v 从上到下；(0.5, 0.5) 是瓦片中心。
+ * 图像瓦片内的像素 → 单位向量（HiPS 瓦片的存储约定）。
+ * (u, v) ∈ [0,1]² 是瓦片图像坐标：u 为列（从左到右），v 为行（从上到下）。
+ * HiPS 瓦片不是“上北下南”的矩形截图，而是 HEALPix 面内坐标轴与图像行列对齐的菱形：
+ *   图像的行 ↔ 面内 x（赤道面上指向东北），图像的列 ↔ 面内 y（指向西北）。
+ * 于是赤道面（order 0）的四角是：左下 = 南点、右下 = 北点、左上 = 东点、右上 = 西点。
+ * 这组对应关系用 CDS DSS colored 的实际瓦片核对过（天狼星、参宿七、五车二在瓦片内的位置），
+ * 见 healpix.test.ts。
  */
 export function tileUvToVec(order: number, ipix: number, u: number, v: number): Vec3 {
-  return pixToVec(order, ipix, 1 - u, 1 - v);
+  return pixToVec(order, ipix, v, u);
 }

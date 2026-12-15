@@ -125,6 +125,23 @@ describe('天光亮度', () => {
     expect(s.luminance).toBe(0);
     expect(luminanceFromMagnitude(s.magPerArcsec2)).toBe(0);
   });
+
+  it('消光系数为 0 时天光仍是有限值（没有 0/0），且月光比有消光时更亮', () => {
+    const cond = { sunAlt: -30 * DEG, moonAlt: 30 * DEG, moonIlluminated: 0.5 };
+    const noExt = { ...DEFAULT_ATMOSPHERE, extinction: 0 };
+    const a = skyBrightness(45 * DEG, 3, 60 * DEG, cond, noExt);
+    expect(Number.isFinite(a.luminance)).toBe(true);
+    expect(Number.isFinite(a.magPerArcsec2)).toBe(true);
+    // 消光趋近 0 时与极小消光系数连续
+    const tiny = skyBrightness(45 * DEG, 3, 60 * DEG, cond, {
+      ...DEFAULT_ATMOSPHERE,
+      extinction: 1e-9,
+    });
+    expect(a.luminance / tiny.luminance).toBeCloseTo(1, 6);
+    // 月光不再被大气吸收：比 k = 0.2 时亮
+    const k02 = skyBrightness(45 * DEG, 3, 60 * DEG, cond);
+    expect(a.luminance).toBeGreaterThan(k02.luminance);
+  });
 });
 
 describe('refractedDirection', () => {

@@ -27,6 +27,8 @@ const TOGGLES = [
   ['showEquatorialGrid', '赤道网格'],
   ['showAzimuthalGrid', '地平网格'],
   ['showLabels', '星名'],
+  ['showHips', '巡天图像'],
+  ['showBodies', '日月行星'],
 ] as const;
 type ToggleKey = (typeof TOGGLES)[number][0];
 const toggles = signal<Record<ToggleKey, boolean>>({
@@ -37,6 +39,8 @@ const toggles = signal<Record<ToggleKey, boolean>>({
   showEquatorialGrid: false,
   showAzimuthalGrid: false,
   showLabels: true,
+  showHips: true,
+  showBodies: true,
 });
 
 const RATES: Array<[string, number]> = [
@@ -189,6 +193,13 @@ function App() {
             <span>块 {fmt(s.tiles)}</span>
             <span>{s.loading > 0 ? `加载中 ${s.loading}` : '已就绪'}</span>
             <span>{s.exact ? '双精度精确路径' : 'GPU 路径'}</span>
+            {s.hipsState === 'ready' && (
+              <span>
+                巡天图像 {fmt(s.hipsTiles)} 块
+                {s.hipsLoading > 0 ? `（加载中 ${s.hipsLoading}）` : ''}
+              </span>
+            )}
+            {s.hipsState === 'error' && <span>巡天图像不可用（需联网）</span>}
             {!s.hdr && <span>（无 HDR）</span>}
           </>
         ) : (
@@ -288,7 +299,10 @@ function App() {
         </aside>
       )}
 
-      <footer class="hud credit">星表数据：Tycho-2 · Hipparcos-2 · BSC-5（CDS VizieR）</footer>
+      <footer class="hud credit">
+        星表数据：Tycho-2 · Hipparcos-2 · BSC-5（CDS VizieR） · 星座连线：Stellarium Sky
+        Cultures（CC BY-SA 4.0） · 巡天图像：DSS colored © STScI/NASA，HiPS 由 CDS 提供（ODbL-1.0）
+      </footer>
     </div>
   );
 }

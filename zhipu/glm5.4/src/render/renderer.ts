@@ -6,6 +6,8 @@
 import { STAR_RECORD_SIZE, starCountBrighterThan } from '@/data/star-format.ts';
 import type { StarTile } from '@/data/star-tiles.ts';
 import { buildColorLut } from './star-color.ts';
+import { hipsGridIndices, HIPS_VERTEX_FLOATS } from './hips-mesh.ts';
+import type { HipsTile } from '@/data/hips.ts';
 import { EXACT_INSTANCE_FLOATS, type ExactStars } from './exact-stars.ts';
 import {
   compileProgram,
@@ -20,6 +22,8 @@ import {
   bodyFragment,
   bodyVertex,
   groundFragment,
+  hipsFragment,
+  hipsVertex,
   lineFragment,
   lineVertex,
   skyFragment,
@@ -52,11 +56,9 @@ export interface RenderFrame {
   tiles: readonly StarTile[];
   /** CPU 精确路径的结果；非空时不画 tiles */
   exact: ExactStars | null;
-  /** 天空背景（线性 RGB × 亮度）——仅在 sky 为 null 时用作清屏色 */
-  skyColor: readonly [number, number, number];
   /** 曝光参考亮度（cd/m²，一般取天顶） */
   skyLuminance: number;
-  /** 逐像素天空背景（HDR）；null = 用 skyColor 清屏 */
+  /** 逐像素天空背景（HDR）；null = 关闭大气（黑天） */
   sky: SkyPass | null;
   /** 色调映射之后、地面之下绘制的线 */
   lines: LinePass | null;
@@ -67,7 +69,31 @@ export interface RenderFrame {
   /** 太阳、月亮与行星的实例数据（HDR，画在恒星之后）；null = 不画 */
   bodies: Float32Array | null;
   bodyCount: number;
+  /** HiPS 巡天图像（HDR，画在天光之后、恒星之前）；null = 不画 */
+  hips: HipsPass | null;
 }
+
+export interface HipsDrawTile {
+  tile: HipsTile;
+  /** 网格顶点（hipsTileMesh，HIPS_GRID_N 细分） */
+  vertices: Float32Array;
+}
+
+export interface HipsPass {
+  /** 粗阶数的替补瓦片（目标阶数的瓦片还没到时先画） */
+  coarse: readonly HipsDrawTile[];
+  /** 目标阶数的瓦片，覆盖在替补之上 */
+  fine: readonly HipsDrawTile[];
+  /** 像素值 1.0 对应的亮度（cd/m²） */
+  gain: number;
+  /** 底噪阈值（0–1） */
+  floor: number;
+  /** 提亮延展结构的幂指数 */
+  gamma: number;
+}
+
+/** 每个瓦片的网格细分数（8×8 个四边形）。 */
+export const HIPS_GRID_N = 8;
 
 /** 天空背景参数；方向均为地平系真位置。 */
 export interface SkyPass {
@@ -113,6 +139,13 @@ interface Programs {
   ground: Program;
   line: Program;
   body: Program;
+  hips: Program;
+}
+
+interface HipsGpu {
+  vao: WebGLVertexArrayObject;
+  vbo: WebGLBuffer;
+  tex: WebGLTexture;
 }
 
 export class Renderer {
@@ -132,6 +165,8 @@ export class Renderer {
   private lineBuffer: WebGLBuffer | null = null;
   private bodyVao: WebGLVertexArrayObject | null = null;
   private bodyBuffer: WebGLBuffer | null = null;
+  private hipsIndexBuffer: WebGLBuffer | null = null;
+  private hipsGpu = new WeakMap<HipsTile, HipsGpu>();
   private target: { fbo: WebGLFramebuffer; tex: WebGLTexture } | null = null;
   /** B−V 查色表（RGBA8），CPU 精确路径也用它取色 */
   readonly lut: Uint8Array;
@@ -156,6 +191,7 @@ export class Renderer {
       this.progs = null;
       this.tileGpu.clear();
       this.target = null;
+      this.hipsGpu = new WeakMap();
       onContextLost?.();
     });
     canvas.addEventListener('webglcontextrestored', () => {
@@ -178,6 +214,7 @@ export class Renderer {
       ground: prog(FULLSCREEN_VERTEX, groundFragment, '地面'),
       line: prog(lineVertex, lineFragment, '线段'),
       body: prog(bodyVertex, bodyFragment, '太阳月亮行星'),
+      hips: prog(hipsVertex, hipsFragment, '巡天图像'),
     };
     this.lutTex = createLutTexture(gl, this.lut);
     this.exactBuffer = gl.createBuffer();
@@ -187,6 +224,10 @@ export class Renderer {
     this.lineVao = this.setupLineVao();
     this.bodyBuffer = gl.createBuffer();
     this.bodyVao = this.setupBodyVao();
+    this.hipsIndexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hipsIndexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, hipsGridIndices(HIPS_GRID_N), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
     this.target = null;
     if (this.width > 1 || this.height > 1) this.resize(this.width, this.height);
   }
@@ -367,16 +408,18 @@ export class Renderer {
     const exposure = this.hdr ? 1 : exposureForSkyLuminance(f.skyLuminance);
     // 恒星强度（L_night 单位）→ 亮度：补偿曝光的自适应；无 HDR 目标时再预先乘上曝光
     const intensityScale = starLuminanceScale(f.skyLuminance) * exposure;
+    // 顺序：清屏 → 巡天图像（不透明：粗阶先画，细阶覆盖）→ 天光（相加）→ 恒星（相加）→ 日月行星
+    gl.disable(gl.BLEND);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (f.hips) {
+      this.drawHips(p.hips, f, f.hips.coarse);
+      this.drawHips(p.hips, f, f.hips.fine);
+    }
     if (f.sky) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
       this.drawSky(p.sky, f, exposure);
-    } else {
-      gl.clearColor(
-        f.skyColor[0] * exposure,
-        f.skyColor[1] * exposure,
-        f.skyColor[2] * exposure,
-        1,
-      );
-      gl.clear(gl.COLOR_BUFFER_BIT);
     }
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
@@ -468,11 +511,97 @@ export class Renderer {
     gl.disable(gl.BLEND);
   }
 
+  /** 巡天瓦片：每个瓦片一次 drawElements（纹理 + 顶点缓冲按键复用）。 */
+  private drawHips(prog: Program, f: RenderFrame, tiles: readonly HipsDrawTile[]): void {
+    const gl = this.gl;
+    if (tiles.length === 0) return;
+    gl.useProgram(prog.program);
+    const u = prog.u;
+    const fr = f.frame;
+    gl.uniformMatrix3fv(u.uToHorizon!, false, mat3ColumnMajor(fr.toHorizon));
+    gl.uniform3f(u.uCenter!, f.basis.center[0], f.basis.center[1], f.basis.center[2]);
+    gl.uniform3f(u.uRight!, f.basis.right[0], f.basis.right[1], f.basis.right[2]);
+    gl.uniform3f(u.uUp!, f.basis.up[0], f.basis.up[1], f.basis.up[2]);
+    gl.uniform1f(u.uScale!, f.scale);
+    gl.uniform1f(u.uGain!, f.hips!.gain);
+    gl.uniform1f(u.uFloor!, f.hips!.floor);
+    gl.uniform1f(u.uGamma!, f.hips!.gamma);
+    gl.uniform1f(u.uRefraction!, f.refraction);
+    gl.uniform3f(u.uBeta!, fr.beta[0], fr.beta[1], fr.beta[2]);
+    gl.uniform1f(u.uExtinction!, f.extinction);
+    gl.uniform1i(u.uTex!, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    const count = HIPS_GRID_N * HIPS_GRID_N * 6;
+    for (const d of tiles) {
+      const g = this.hipsResources(d);
+      if (!g) continue;
+      gl.bindVertexArray(g.vao);
+      gl.bindTexture(gl.TEXTURE_2D, g.tex);
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+    }
+    gl.bindVertexArray(null);
+  }
+
+  private hipsResources(d: HipsDrawTile): HipsGpu | null {
+    const gl = this.gl;
+    let g = this.hipsGpu.get(d.tile);
+    if (g) return g;
+    const image = d.tile.image;
+    if (!image) return null;
+    const tex = gl.createTexture();
+    const vao = gl.createVertexArray();
+    const vbo = gl.createBuffer();
+    if (!tex || !vao || !vbo) {
+      if (tex) gl.deleteTexture(tex);
+      if (vao) gl.deleteVertexArray(vao);
+      if (vbo) gl.deleteBuffer(vbo);
+      return null;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    // 彩色巡天 JPEG 是面向显示的合成图（已经过拉伸），像素值直接当作线性亮度比例使用，
+    // 不做 sRGB 解码——否则暗至 0.003 的底噪会让整幅图像几乎不可见
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, d.vertices, gl.STATIC_DRAW);
+    gl.bindVertexArray(vao);
+    // 共享的索引缓冲绑定属于 VAO 状态，必须在 VAO 绑定时设置
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hipsIndexBuffer);
+    const stride = HIPS_VERTEX_FLOATS * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 12);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    g = { vao, vbo, tex };
+    this.hipsGpu.set(d.tile, g);
+    return g;
+  }
+
+  /** 释放已淘汰瓦片的 GPU 资源。 */
+  releaseHipsTiles(tiles: readonly HipsTile[]): void {
+    for (const t of tiles) {
+      const g = this.hipsGpu.get(t);
+      if (!g) continue;
+      this.gl.deleteVertexArray(g.vao);
+      this.gl.deleteBuffer(g.vbo);
+      this.gl.deleteTexture(g.tex);
+      this.hipsGpu.delete(t);
+    }
+  }
+
   /** 天空背景（HDR，覆盖整个目标）。 */
   private drawSky(prog: Program, f: RenderFrame, exposure: number): void {
     const gl = this.gl;
     const s = f.sky!;
-    gl.disable(gl.BLEND);
+    // 天光叠加在巡天图像上（相加混合，由 render() 设置）：大气散射光与天体的光相加
     gl.useProgram(prog.program);
     const u = prog.u;
     gl.uniform2f(u.uScale2!, f.scale, f.scale);
@@ -542,6 +671,8 @@ export class Renderer {
     if (this.lineVao) gl.deleteVertexArray(this.lineVao);
     if (this.bodyBuffer) gl.deleteBuffer(this.bodyBuffer);
     if (this.bodyVao) gl.deleteVertexArray(this.bodyVao);
+    if (this.hipsIndexBuffer) gl.deleteBuffer(this.hipsIndexBuffer);
+    this.hipsGpu = new WeakMap();
     this.progs = null;
   }
 }

@@ -38,6 +38,48 @@ uniform float uIntensityScale;
 uniform sampler2D uColorLut;
 `;
 
+/** 大气质量（Kasten & Young），与 star-appearance.ts 的 quickExtinction / atmosphere.ts 的 airmass 一致。 */
+const AIRMASS_GLSL = `
+float quickAirmass(float sinAlt) {
+  float h = max(0.0, degrees(asin(clamp(sinAlt, -1.0, 1.0))));
+  return max(1.0, 1.0 / (sin(radians(h)) + 0.50572 * pow(h + 6.07995, -1.6364)));
+}
+`;
+
+/** 一阶周年光行差（恒星 GPU 路径与巡天图像共用，与 astro/stars.ts 的 starApparentApprox 一致）。 */
+const ABERRATION_GLSL = `
+vec3 aberrate(vec3 n) { return normalize(n + uBeta - dot(uBeta, n) * n); }
+`;
+
+/**
+ * 大气折射的 GLSL（恒星 GPU 路径与巡天图像共用）：uRefraction 为 0 时原样返回方向。
+ * 地平系 (N, Up, E) 的方向 → 已折射的视方向。与 astro/atmosphere.ts 的 refractedDirection 一致。
+ */
+const REFRACTION_GLSL = `
+// Bennett (1982) 折射量（弧度），自变量为视高度角；与 astro/atmosphere.ts 一致
+float bennett(float hApp) {
+  float d = degrees(hApp);
+  return radians((1.02 / tan(radians(d + 10.3 / (d + 5.11)))) / 60.0) * uRefraction;
+}
+
+// 真位置 → 视位置：解 h_app = h_true + R(h_app) 的不动点，迭代五次（地平附近误差 < 0.01″）；
+// 地平以下按线性衰减撤去折射量。与 refractedDirection() 一致
+vec3 refractDir(vec3 d) {
+  if (uRefraction <= 0.0) return d;
+  float alt = asin(clamp(d.y, -1.0, 1.0));
+  float az = atan(d.z, d.x);
+  float ha = max(alt, radians(-1.0));
+  float r = bennett(ha);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  if (alt < radians(-1.0)) r *= max(0.0, 1.0 - (radians(-1.0) - alt) / radians(2.0));
+  float h = alt + r;
+  return vec3(cos(h) * cos(az), sin(h), cos(h) * sin(az));
+}
+`;
+
 /** GPU 路径：直接读取星表记录，逐星计算视位置（astro/stars.ts 的 starApparentApprox）。 */
 export const starVertexGpu = `${HEADER}${RECORD_ATTRIBUTES}${FRAME_UNIFORMS}
 out vec2 vUv;
@@ -60,12 +102,7 @@ const float HALO_GAIN = 20.0;
 const float SIGMA_RATIO = 0.6;
 const float SIGMA_MIN_PX = 0.4;
 
-// 消光用的大气质量（Kasten & Young），与 star-appearance.ts 的 quickExtinction 一致
-float quickAirmass(float sinAlt) {
-  float h = max(0.0, degrees(asin(clamp(sinAlt, -1.0, 1.0))));
-  return max(1.0, 1.0 / (sin(radians(h)) + 0.50572 * pow(h + 6.07995, -1.6364)));
-}
-
+${AIRMASS_GLSL}
 // 星等（含消光）→ (核心半径 设备像素, 核心亮度, 光晕振幅)。与 starAppearance() 一致
 vec3 starAppearance(float mag, float sinAlt) {
   float m = mag + uExtinction * quickAirmass(sinAlt);
@@ -76,27 +113,8 @@ vec3 starAppearance(float mag, float sinAlt) {
   return vec3(size, intensity, halo);
 }
 
-// Bennett (1982) 折射量（弧度），自变量为视高度角；与 astro/atmosphere.ts 一致
-float bennett(float hApp) {
-  float d = degrees(hApp);
-  return radians((1.02 / tan(radians(d + 10.3 / (d + 5.11)))) / 60.0) * uRefraction;
-}
-
-// 真位置 → 视位置：解 h_app = h_true + R(h_app) 的不动点，迭代五次（地平附近误差 < 0.01″）；
-// 地平以下按线性衰减撤去折射量。与 refractedDirection() 一致
-vec3 refractDir(vec3 d) {
-  float alt = asin(clamp(d.y, -1.0, 1.0));
-  float az = atan(d.z, d.x);
-  float ha = max(alt, radians(-1.0));
-  float r = bennett(ha);
-  r = bennett(ha + r);
-  r = bennett(ha + r);
-  r = bennett(ha + r);
-  r = bennett(ha + r);
-  if (alt < radians(-1.0)) r *= max(0.0, 1.0 - (radians(-1.0) - alt) / radians(2.0));
-  float h = alt + r;
-  return vec3(cos(h) * cos(az), sin(h), cos(h) * sin(az));
-}
+${ABERRATION_GLSL}
+${REFRACTION_GLSL}
 
 void main() {
   float mag = float(aMag) * 0.01 - 4.0;
@@ -137,12 +155,12 @@ void main() {
     n = normalize(n + (n - uSunDir * c) * (uDeflectK * (1.0 + c) / (2.0 * sin2)));
   }
   // 一阶光行差：Δn = β − (β·n)n
-  n = normalize(n + uBeta - dot(uBeta, n) * n);
+  n = aberrate(n);
 
   // 地平系 → （大气折射）→ 屏幕立体投影
   vec3 h = uToHorizon * n;
   vec3 app = starAppearance(mag, h.y); // 消光按真高度角
-  if (uRefraction > 0.0) h = refractDir(h);
+  h = refractDir(h);
   float w = 1.0 + dot(h, uCenter);
   if (w < 0.05) {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
@@ -347,7 +365,9 @@ void main() {
   // 月光
   if (uMoonIllum > 0.0 && degrees(asin(clamp(uMoonDir.y, -1.0, 1.0))) >= -0.5) {
     float xm = airmassOf(degrees(asin(clamp(uMoonDir.y, -1.0, 1.0))));
-    float scatter = (1.0 - exp2(-1.3287712379554973 * k * x)) / (1.0 - exp2(-1.3287712379554973 * k));
+    float scatter = k > 1e-6
+      ? (1.0 - exp2(-1.3287712379554973 * k * x)) / (1.0 - exp2(-1.3287712379554973 * k))
+      : x; // k → 0 的极限，避免 0/0
     float rhoMoon = acos(clamp(dot(d, uMoonDir), -1.0, 1.0));
     total += uMoonGlow * uMoonIllum * exp2(-1.3287712379554973 * k * xm) * scatter * scatteringPhase(cos(rhoMoon));
   }
@@ -514,5 +534,55 @@ void main() {
     }
   }
   fragColor = vec4(col, alpha);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// HiPS 巡天图像（HDR）：瓦片网格顶点为 ICRS 方向，顶点着色器转到地平系并做同一个立体投影；
+// 彩色巡天 JPEG 是面向显示的合成图，像素值直接当作线性亮度比例，乘以增益后叠加到天光上。
+// ---------------------------------------------------------------------------
+
+export const hipsVertex = `${HEADER}
+layout(location = 0) in vec3 aDir; // ICRS
+layout(location = 1) in vec2 aUv;
+uniform mat3 uToHorizon;
+uniform vec3 uCenter;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform float uScale;
+uniform float uRefraction;
+uniform vec3 uBeta;
+uniform float uExtinction;
+out vec2 vUv;
+out float vExt; // 大气消光的透过率（按顶点处的真高度角）
+${AIRMASS_GLSL}
+${ABERRATION_GLSL}
+${REFRACTION_GLSL}
+void main() {
+  // 与恒星走同一套视位置修正：周年光行差（在整个视场里变化极缓，逐顶点计算即可）、
+  // 再转到地平系做大气折射。顶点之间线性插值，瓦片内折射量变化平滑
+  vec3 h = uToHorizon * aberrate(aDir);
+  vExt = exp2(-1.3287712379554973 * uExtinction * quickAirmass(h.y));
+  h = refractDir(h);
+  float w = max(1e-4, 1.0 + dot(h, uCenter));
+  vec2 ndc = vec2(dot(h, uRight), dot(h, uUp)) * (2.0 / w) * uScale;
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  vUv = aUv;
+}
+`;
+
+export const hipsFragment = `${HEADER}
+uniform sampler2D uTex;
+uniform float uGain;   // 像素值 1.0 对应的亮度（cd/m²）
+uniform float uFloor;  // 底噪阈值：低于它的像素（巡天里的暗星点与噪声）归零
+uniform float uGamma;  // 提亮延展结构的幂指数
+in vec2 vUv;
+in float vExt;
+out vec4 fragColor;
+void main() {
+  vec3 c = texture(uTex, vUv).rgb;
+  c = pow(max(c - uFloor, vec3(0.0)) / (1.0 - uFloor), vec3(uGamma));
+  // 与恒星一样经大气消光：地平附近图像按大气质量变暗
+  fragColor = vec4(c * (uGain * vExt), 1.0);
 }
 `;

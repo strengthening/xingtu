@@ -20,7 +20,7 @@ import {
   type ViewBasis,
   viewConeRadius,
 } from '@/render/projection.ts';
-import { Renderer } from '@/render/renderer.ts';
+import { HIPS_GRID_N, Renderer, type HipsDrawTile } from '@/render/renderer.ts';
 import { ExactStars, recordOf } from '@/render/exact-stars.ts';
 import { pickStar, type PickedStar } from '@/render/picking.ts';
 import { type StarFrame, horizonToIcrsApprox, starFrame } from '@/render/star-frame.ts';
@@ -56,6 +56,16 @@ import {
   type PlacedLabel,
 } from '@/render/labels.ts';
 import { loadSkyData, type SkyData } from '@/data/sky-data.ts';
+import { DATA_SOURCES } from '@/data/sources.ts';
+import {
+  hipsOrderForView,
+  hipsTileSize,
+  loadHips,
+  selectHipsTiles,
+  type HipsTile,
+  type HipsTileCache,
+} from '@/data/hips.ts';
+import { hipsTileMesh } from '@/render/hips-mesh.ts';
 import { SkyAnchors } from '@/render/sky-anchors.ts';
 
 /** 视场角小于此值时改用 CPU 双精度精确路径。 */
@@ -125,6 +135,10 @@ export interface PlanetariumStatus {
   /** 是否使用 CPU 精确路径 */
   exact: boolean;
   hdr: boolean;
+  /** 巡天图像：本帧绘制的瓦片数（细阶 + 替补）、加载中数 */
+  hipsTiles: number;
+  hipsLoading: number;
+  hipsState: 'off' | 'loading' | 'ready' | 'error';
 }
 
 export interface PlanetariumOptions {
@@ -139,6 +153,8 @@ export interface PlanetariumOptions {
   atmosphere?: Partial<AtmosphereConfig>;
   /** 天空文化数据目录（相对站点根），默认 `<base>sky` */
   skyDataUrl?: string;
+  /** HiPS 巡天图像服务地址（如 https://alasky.u-strasbg.fr/DSS/DSSColor/）；默认加载，null = 关闭 */
+  hipsUrl?: string | null;
 }
 
 interface LevelGeometry {
@@ -172,6 +188,19 @@ export class Planetarium {
   showCardinals = true;
   /** 绘制太阳、月亮与行星 */
   showBodies = true;
+  /** 绘制 HiPS 巡天背景图像 */
+  showHips = true;
+  /**
+   * 巡天图像的显示拉伸。彩色巡天是面向显示的合成图，像素值 c 按亮度比例
+   * ((c − floor) / (1 − floor))^gamma × gain 叠加到天光上（单位：自然夜天亮度）。
+   * DSS colored 的默认值让银河与亮星云约 5–30 倍夜天亮度，与肉眼在暗夜的观感相当。
+   */
+  hipsGain = 40;
+  hipsFloor = 0.05;
+  hipsGamma = 0.8;
+  /** 巡天图像服务（加载完成后非 null） */
+  hips: HipsTileCache | null = null;
+  hipsState: 'off' | 'loading' | 'ready' | 'error' = 'off';
   /** 曝光参考亮度（cd/m²）：视线中心处的天光，经平滑；大气关闭时为自然夜天光 */
   skyLuminance = NATURAL_SKY_LUMINANCE;
   /** 地面的界限（真高度角，弧度）：折射开启时约 −29′ */
@@ -202,6 +231,9 @@ export class Planetarium {
     stars: 0,
     exact: false,
     hdr: true,
+    hipsTiles: 0,
+    hipsLoading: 0,
+    hipsState: 'off',
   };
   private geometry = new Map<number, LevelGeometry>();
   private fineLevel!: StarLevelInfo;
@@ -246,6 +278,13 @@ export class Planetarium {
   private bodyData = new Float32Array(BODY_INSTANCE_FLOATS * 16);
   private exposureValid = false;
   private exposureTime = 0;
+  private readonly hipsUrl: string | null;
+  // 巡天瓦片：视锥查询缓存、本帧绘制列表、LRU 保留集
+  private hipsQuery = { key: '', order: 0, tiles: [] as number[] };
+  private hipsCoarse: HipsDrawTile[] = [];
+  private hipsFine: HipsDrawTile[] = [];
+  private hipsKeep = new Set<HipsTile>();
+  private hipsVertices = new WeakMap<HipsTile, Float32Array>();
   private placedLabels: PlacedLabel[] = [];
 
   readonly canvas: HTMLCanvasElement;
@@ -266,6 +305,7 @@ export class Planetarium {
     this.atmosphere = { ...DEFAULT_ATMOSPHERE, ...(opts.atmosphere ?? {}) };
     this.skyDataUrl = opts.skyDataUrl ?? `${import.meta.env.BASE_URL}sky`.replace(/\/$/, '');
     this.fetchImpl = opts.fetch;
+    this.hipsUrl = opts.hipsUrl === undefined ? DEFAULT_HIPS_URL : opts.hipsUrl;
     const view = opts.view ?? {};
     this.camera = new Camera(
       dirFromAltAz((view.altDeg ?? 35) * DEG, (view.azDeg ?? 180) * DEG),
@@ -299,9 +339,26 @@ export class Planetarium {
     this.updateSite(true);
     this.attachInput();
     this.resize();
+    this.loadHips();
     this.onReady?.();
     this.lastTime = performance.now();
     this.raf = requestAnimationFrame(this.loop);
+  }
+
+  /** 后台加载巡天图像服务；失败不影响星图（hipsState = 'error'）。 */
+  private loadHips(): void {
+    if (!this.hipsUrl) return;
+    this.hipsState = 'loading';
+    loadHips(this.hipsUrl, { fetchImpl: this.fetchImpl, maxTiles: 220 })
+      .then((cache) => {
+        this.hips = cache;
+        this.hipsState = 'ready';
+        this.hipsQuery.key = '';
+      })
+      .catch((e: unknown) => {
+        this.hipsState = 'error';
+        this.onError?.(`巡天图像不可用：${e instanceof Error ? e.message : String(e)}`);
+      });
   }
 
   // ---------------------------------------------------------------- 查询与设置
@@ -493,9 +550,15 @@ export class Planetarium {
 
   private viewConeRadius(): number {
     const aspect = this.widthCss / Math.max(1, this.heightCss);
-    // 余量：光行差 20″ 与光线偏转，再加 1′；折射开启时地平以下的星会被抬升最多 29′
-    const margin = (90 / 3600) * DEG + (this.atmosphereOn ? (31 / 60) * DEG : 0);
-    return Math.min(Math.PI, viewConeRadius(this.camera.getFovDeg(), aspect) + margin);
+    const cone = viewConeRadius(this.camera.getFovDeg(), aspect);
+    // 余量：光行差 20″ 与光线偏转，再加 1′；折射开启时按视锥边缘的最低高度角取折射量
+    // （贴着地平线看时最多 29′，高角度小视场只有 1′ 左右，不至于多查一圈块）
+    let margin = (90 / 3600) * DEG;
+    if (this.atmosphereOn) {
+      const altEdge = Math.asin(Math.max(-1, Math.min(1, this.camera.getCenter()[1]))) - cone;
+      margin += refractionFromApparent(Math.max(0, altEdge), this.atmosphere);
+    }
+    return Math.min(Math.PI, cone + margin);
   }
 
   /** 组装本帧要画的块与候选块，并请求活动层缺的块（含被 LRU 淘汰后再次进入视场的块）。 */
@@ -611,6 +674,7 @@ export class Planetarium {
       exact = this.exact;
     }
     const lines = this.buildOverlays(basis, scale, fov);
+    const hips = this.buildHips(fov);
     const sun = this.bodies[0];
     const moon = this.bodies[1];
     const bodyCount = this.showBodies
@@ -641,7 +705,6 @@ export class Planetarium {
         : 0,
       tiles: this.drawList,
       exact,
-      skyColor: [0, 0, 0],
       skyLuminance: this.skyLuminance,
       sky:
         this.atmosphereOn && sun && moon
@@ -656,6 +719,7 @@ export class Planetarium {
       ...lines,
       bodies: bodyCount > 0 ? this.bodyData : null,
       bodyCount,
+      hips,
     });
     this.updateLabels(basis, scale, fov);
     // 状态
@@ -665,6 +729,9 @@ export class Planetarium {
     st.loading = this.store.pending;
     st.tiles = exact ? this.candidates.length : this.drawList.length;
     st.exact = exact !== null;
+    st.hipsTiles = hips ? hips.fine.length + hips.coarse.length : 0;
+    st.hipsLoading = this.hips ? this.hips.pending : 0;
+    st.hipsState = this.hipsState;
     st.stars = exact
       ? exact.instanceCount
       : this.drawList.reduce((s, t) => s + starCountBrighterThan(t.header, limit), 0);
@@ -709,6 +776,88 @@ export class Planetarium {
     if (this.points.length < count)
       this.points = new Float64Array(Math.max(count, this.points.length * 2));
     return this.points;
+  }
+
+  /**
+   * 组装巡天图像图层：按视场角选阶数，查询视锥内的瓦片（相机不大幅移动时复用上次查询），
+   * 已到的目标阶瓦片直接画，没到的用已到的粗阶祖先替补；并请求缺的瓦片、淘汰久未使用的。
+   */
+  private buildHips(fov: number): {
+    coarse: HipsDrawTile[];
+    fine: HipsDrawTile[];
+    gain: number;
+    floor: number;
+    gamma: number;
+  } | null {
+    const cache = this.hips;
+    if (!this.showHips || !cache) return null;
+    const center = this.viewCenterIcrs();
+    const order = hipsOrderForView(fov, this.renderer.height, cache.props);
+    // 查询锥在视锥外加一圈余量：相机小幅移动时不必重新查询，邻近瓦片也已就绪。
+    // 余量随瓦片尺度走（至少半块、至多视锥半径的 20% 与 2°），高阶小视场不会一次请求几百块
+    const cone = Math.min(Math.PI, this.viewConeRadius());
+    const radius = Math.min(
+      Math.PI,
+      cone + Math.min(2 * DEG, Math.max(0.6 * hipsTileSize(order), 0.2 * cone)),
+    );
+    // 键：阶数 + 视心方向（按视场角 3% 量化）+ 锥角
+    const q = Math.max(1e-4, 0.03 * fov);
+    const key = `${order}|${(center[0] / q).toFixed(0)},${(center[1] / q).toFixed(0)},${(center[2] / q).toFixed(0)}|${radius.toFixed(4)}`;
+    if (key !== this.hipsQuery.key) {
+      this.hipsQuery = { key, order, tiles: selectHipsTiles(order, center, radius) };
+    }
+    const { tiles, order: o } = this.hipsQuery;
+    const fine = this.hipsFine;
+    const coarse = this.hipsCoarse;
+    fine.length = 0;
+    coarse.length = 0;
+    const keep = this.hipsKeep;
+    keep.clear();
+    for (const ipix of tiles) {
+      const t = cache.get(o, ipix);
+      if (t?.state === 'ready') {
+        fine.push(this.hipsDrawTile(t));
+        keep.add(t);
+        continue;
+      }
+      if (!t) {
+        cache.request(o, ipix);
+        // 同时预取三级祖先，视场移动时先有粗图可看
+        if (o >= 3) cache.request(o - 3, ipix >> 6);
+      }
+      // 沿祖先上溯到第一块已到的粗阶瓦片（中间层级未必在缓存里，跳过继续找）
+      for (let a = o - 1, p = ipix >> 2; a >= 0; a--, p >>= 2) {
+        const anc = cache.get(a, p);
+        if (!anc) continue;
+        if (anc.state === 'ready') {
+          if (!keep.has(anc)) {
+            keep.add(anc);
+            coarse.push(this.hipsDrawTile(anc));
+          }
+          break;
+        }
+        if (anc.state === 'error') break;
+      }
+    }
+    const victims = cache.evict(keep);
+    if (victims.length > 0) this.renderer.releaseHipsTiles(victims);
+    cache.touch(keep);
+    return {
+      coarse,
+      fine,
+      gain: this.hipsGain * NATURAL_SKY_LUMINANCE,
+      floor: this.hipsFloor,
+      gamma: this.hipsGamma,
+    };
+  }
+
+  private hipsDrawTile(tile: HipsTile): HipsDrawTile {
+    let v = this.hipsVertices.get(tile);
+    if (!v) {
+      v = hipsTileMesh(tile.order, tile.ipix, HIPS_GRID_N);
+      this.hipsVertices.set(tile, v);
+    }
+    return { tile, vertices: v };
   }
 
   /** 组装本帧的线段图层。 */
@@ -1145,6 +1294,13 @@ export class Planetarium {
     this.renderer.dispose();
   }
 }
+
+/** 默认巡天图像：CDS 的 DSS 彩色 HiPS（在线加载；地址、来源与许可证只在 data/sources.ts 维护一份）。 */
+export const DEFAULT_HIPS_URL: string =
+  DATA_SOURCES.find((s) => s.id === 'hips-dss2')?.url ??
+  'https://alasky.cds.unistra.fr/DSS/DSSColor/';
+/** 当前巡天图像的来源条目（界面的来源与许可面板用）。 */
+export const DEFAULT_HIPS_SOURCE = DATA_SOURCES.find((s) => s.id === 'hips-dss2') ?? null;
 
 /** 太阳光晕振幅相对天光亮度的倍数。 */
 const SUN_HALO_GAIN = 6;
