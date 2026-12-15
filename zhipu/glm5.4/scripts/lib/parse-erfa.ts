@@ -5,6 +5,7 @@
 // 这样运行时用的系数不经过人手抄写。
 import { readFileSync } from 'node:fs';
 import { findAssignment, parsePolynomial, type Poly, stripComments } from './cpoly.ts';
+import type { ErfaTestVector } from '../../src/astro/tables.ts';
 
 /** 取出函数体（第一个顶格 “{” 到配对的顶格 “}”）。 */
 export function functionBody(file: string, fn: string): string {
@@ -135,15 +136,8 @@ export function parseNutation(erfaDir: string, minAmp = NUT_MIN_AMPLITUDE): Nuta
   };
 }
 
-export interface TestVector {
-  /** ERFA 测试函数名（去掉前导 t_），如 pfw06 */
-  fn: string;
-  /** 测试体里第一个 eraXxx(...) 调用的数值参数（多数是 date1, date2[, ...]） */
-  args: number[];
-  /** 测试体里形如 x = 1.23; 的数值赋值（供带矩阵或向量参数的测试使用） */
-  vars: Record<string, number>;
-  cases: { label: string; expected: number; tol: number }[];
-}
+/** 官方测试向量：与运行时清单里的 ErfaTestVector 是同一个形状，类型只定义一处。 */
+export type TestVector = ErfaTestVector;
 
 /** 需要用到的官方测试向量对应的测试函数。 */
 export const WANTED_TESTS = [

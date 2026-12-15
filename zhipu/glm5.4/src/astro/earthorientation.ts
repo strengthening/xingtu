@@ -2,7 +2,8 @@
 //
 // 实现与 SOFA/ERFA 的同名函数逐式对应（erfaPfw06、erfaNut00a、erfaNut06a、
 // eraFw2m、eraPnm06a、eraGmst82），系数来自 ERFA 源码并由
-// scripts/build-tables.ts 机械抽取，因此可以直接拿 ERFA 的官方测试向量来验证。
+// scripts/build-tables.ts 机械抽取到 data/build/web/tables/（见 tables.ts），
+// 运行时经 requireTables() 取用，因此可以直接拿 ERFA 的官方测试向量来验证。
 //
 // 坐标系约定（与 SOFA 一致）：
 //   GCRS   地心天球参考系（与 ICRS 轴向一致）
@@ -10,15 +11,7 @@
 //   旋转矩阵 r 满足 v(新系) = r · v(旧系)
 
 import { type Mat3, mat3Mul, rotX, rotZ } from './vector.ts';
-import {
-  ARG_POLYS,
-  FW_POLYS,
-  GMST82,
-  NUT_INFO,
-  NUT_LS,
-  NUT_PL,
-  S06,
-} from './tables/earthorientation.ts';
+import { type NutationArgName, NUTATION_ARGS, requireTables } from './tables.ts';
 
 export const DAS2R = Math.PI / 648000; // 角秒 → 弧度
 export const D2PI = Math.PI * 2;
@@ -51,14 +44,15 @@ export function centuries(date1: number, date2: number): number {
   return (date1 - DJ00 + date2) / DJC;
 }
 
-export type NutationArgName = keyof typeof ARG_POLYS;
+export type { NutationArgName };
 export type NutationArgs = Record<NutationArgName, number>;
 
 /** IAU 2000A 章动用到的全部基本辐角（弧度，已归一化）。 */
 export function nutationArgs(t: number): NutationArgs {
+  const { argPolys } = requireTables().earthOrientation;
   const out = {} as NutationArgs;
-  for (const k of Object.keys(ARG_POLYS) as NutationArgName[]) {
-    out[k] = anp(polyVal(ARG_POLYS[k], t));
+  for (const k of NUTATION_ARGS) {
+    out[k] = anp(polyVal(argPolys[k], t));
   }
   return out;
 }
@@ -68,20 +62,21 @@ export function nut00a(
   t: number,
   args: NutationArgs = nutationArgs(t),
 ): { dpsi: number; deps: number } {
+  const { nutLs: ls, nutPl: pl } = requireTables().earthOrientation;
   const u2r = DAS2R / 1e7;
   let dp = 0;
   let de = 0;
-  for (let i = 0; i < NUT_LS.length; i += 11) {
+  for (let i = 0; i < ls.length; i += 11) {
     const arg =
-      NUT_LS[i]! * args.l +
-      NUT_LS[i + 1]! * args.lp +
-      NUT_LS[i + 2]! * args.f +
-      NUT_LS[i + 3]! * args.d +
-      NUT_LS[i + 4]! * args.om;
+      ls[i]! * args.l +
+      ls[i + 1]! * args.lp +
+      ls[i + 2]! * args.f +
+      ls[i + 3]! * args.d +
+      ls[i + 4]! * args.om;
     const s = Math.sin(arg);
     const c = Math.cos(arg);
-    dp += (NUT_LS[i + 5]! + NUT_LS[i + 6]! * t) * s + NUT_LS[i + 7]! * c;
-    de += (NUT_LS[i + 8]! + NUT_LS[i + 9]! * t) * c + NUT_LS[i + 10]! * s;
+    dp += (ls[i + 5]! + ls[i + 6]! * t) * s + ls[i + 7]! * c;
+    de += (ls[i + 8]! + ls[i + 9]! * t) * c + ls[i + 10]! * s;
   }
   const dpsils = dp * u2r;
   const depsls = de * u2r;
@@ -89,34 +84,35 @@ export function nut00a(
   dp = 0;
   de = 0;
   // 行星项的辐角：l F D Ω + 八个行星平黄经 + 总岁差（ERFA 用的是与日月项相同的 el、f、d、om）
-  for (let i = 0; i < NUT_PL.length; i += 17) {
+  for (let i = 0; i < pl.length; i += 17) {
     const arg =
-      NUT_PL[i]! * args.l +
-      NUT_PL[i + 1]! * args.f +
-      NUT_PL[i + 2]! * args.d +
-      NUT_PL[i + 3]! * args.om +
-      NUT_PL[i + 4]! * args.me +
-      NUT_PL[i + 5]! * args.ve +
-      NUT_PL[i + 6]! * args.ea +
-      NUT_PL[i + 7]! * args.ma +
-      NUT_PL[i + 8]! * args.ju +
-      NUT_PL[i + 9]! * args.sa +
-      NUT_PL[i + 10]! * args.ur +
-      NUT_PL[i + 11]! * args.ne +
-      NUT_PL[i + 12]! * args.apa;
+      pl[i]! * args.l +
+      pl[i + 1]! * args.f +
+      pl[i + 2]! * args.d +
+      pl[i + 3]! * args.om +
+      pl[i + 4]! * args.me +
+      pl[i + 5]! * args.ve +
+      pl[i + 6]! * args.ea +
+      pl[i + 7]! * args.ma +
+      pl[i + 8]! * args.ju +
+      pl[i + 9]! * args.sa +
+      pl[i + 10]! * args.ur +
+      pl[i + 11]! * args.ne +
+      pl[i + 12]! * args.apa;
     const s = Math.sin(arg);
     const c = Math.cos(arg);
-    dp += NUT_PL[i + 13]! * s + NUT_PL[i + 14]! * c;
-    de += NUT_PL[i + 15]! * s + NUT_PL[i + 16]! * c;
+    dp += pl[i + 13]! * s + pl[i + 14]! * c;
+    de += pl[i + 15]! * s + pl[i + 16]! * c;
   }
   return { dpsi: dpsils + dp * u2r, deps: depsls + de * u2r };
 }
 
 /** IAU 2006/2000A 章动（弧度）：在 IAU 2000A 结果上叠加 P03 修正。 */
 export function nutation(t: number): { dpsi: number; deps: number } {
-  const fj2 = NUT_INFO.fj2 * t;
+  const { dpsipi, fj2: f } = requireTables().earthOrientation.nutInfo;
+  const fj2 = f * t;
   const { dpsi, deps } = nut00a(t);
-  return { dpsi: dpsi + dpsi * (NUT_INFO.dpsipi + fj2), deps: deps + deps * fj2 };
+  return { dpsi: dpsi + dpsi * (dpsipi + fj2), deps: deps + deps * fj2 };
 }
 
 export interface FwAngles {
@@ -132,17 +128,18 @@ export interface FwAngles {
 
 /** Fukushima-Williams 四个岁差角（IAU 2006，含框架偏差）。系数表已是弧度。 */
 export function fwAngles(t: number): FwAngles {
+  const { fwPolys: p } = requireTables().earthOrientation;
   return {
-    gamb: polyVal(FW_POLYS.gamb, t),
-    phib: polyVal(FW_POLYS.phib, t),
-    psib: polyVal(FW_POLYS.psib, t),
-    epsa: polyVal(FW_POLYS.epsa, t),
+    gamb: polyVal(p.gamb, t),
+    phib: polyVal(p.phib, t),
+    psib: polyVal(p.psib, t),
+    epsa: polyVal(p.epsa, t),
   };
 }
 
 /** IAU 2006 平交角（弧度）。 */
 export function obliquity(t: number): number {
-  return polyVal(FW_POLYS.epsa, t);
+  return polyVal(requireTables().earthOrientation.fwPolys.epsa, t);
 }
 
 /**
@@ -179,8 +176,9 @@ export function gmst82(dj1: number, dj2: number): number {
   const d2 = dj1 < dj2 ? dj2 : dj1;
   const t = (d1 + (d2 - DJ00)) / DJC;
   const f = DAYSEC * ((d1 % 1) + (d2 % 1));
-  const a = GMST82.a - DAYSEC / 2;
-  const seconds = a + (GMST82.b + (GMST82.c + GMST82.d * t) * t) * t + f;
+  const { a: ga, b, c, d } = requireTables().earthOrientation.gmst82;
+  const a = ga - DAYSEC / 2;
+  const seconds = a + (b + (c + d * t) * t) * t + f;
   return anp(seconds * (D2PI / DAYSEC));
 }
 
@@ -211,9 +209,10 @@ export function cioLocator(t: number, x: number, y: number): number {
   fa[5] = args.ve;
   fa[6] = args.ea;
   fa[7] = args.apa;
-  const w = S06.sp.slice();
+  const s06 = requireTables().earthOrientation.s06;
+  const w = s06.sp.slice();
   for (let k = 0; k < 5; k++) {
-    const tab = S06.terms[k]!;
+    const tab = s06.terms[k]!;
     for (let i = 0; i < tab.length; i += 10) {
       let a = 0;
       for (let j = 0; j < 8; j++) a += tab[i + j]! * fa[j]!;

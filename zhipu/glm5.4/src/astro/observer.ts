@@ -22,7 +22,7 @@ import {
 import { gast, npbMatrix } from './earthorientation.ts';
 import { type AstroTime, MJD_JD_OFFSET } from './time.ts';
 import { vsopState, vsopTime } from './vsop87.ts';
-import { POLAR_MOTION } from './tables/eop.ts';
+import { requireTables } from './tables.ts';
 import {
   ARCSEC_PER_RAD,
   AU_KM,
@@ -92,7 +92,7 @@ export interface PolarMotion {
  * 早于 1973 年（无数据）或晚于表尾时取最近的端点值（量级 0.1–0.3″，对显示足够）。
  */
 export function polarMotion(mjd: number): PolarMotion {
-  const t = POLAR_MOTION;
+  const t = requireTables().eop.polarMotion;
   const r = ARCSEC_PER_RAD;
   const of = (row: readonly [number, number, number] | undefined): PolarMotion =>
     row ? { x: row[1]! / r, y: row[2]! / r } : { x: 0, y: 0 };

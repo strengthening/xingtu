@@ -658,7 +658,7 @@ function App() {
             {!st.hdr && <span>（无 HDR）</span>}
           </>
         ) : (
-          <span>{ready.value ? '渲染中' : '正在加载星表…'}</span>
+          <span>{ready.value ? '渲染中' : '正在加载星表与历表…'}</span>
         )}
         {error.value && <span class="error">{error.value}</span>}
       </div>

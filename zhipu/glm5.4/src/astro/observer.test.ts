@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { calendarToJd, createTimeScales, timeFromUtc } from './time.ts';
-import { LEAP_SECONDS } from './tables/eop.ts';
+import { requireTables } from './tables.ts';
 import {
   altAzFromDir,
   anp,
@@ -93,7 +93,7 @@ describe('观测者与地平坐标', () => {
     const mjd = jdUtc - 2400000.5;
     const dut1 = 0.0741472;
     const scales = createTimeScales(
-      LEAP_SECONDS.map(([m, o]) => ({ mjd: m, offset: o })),
+      requireTables().eop.leapSeconds.map(([m, o]) => ({ mjd: m, offset: o })),
       [
         { mjd: mjd - 1, delta: dut1 },
         { mjd: mjd + 1, delta: dut1 },

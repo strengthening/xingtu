@@ -1,4 +1,4 @@
-// 用 ERFA 官方测试向量（t_erfa_c.c，随系数表生成）核对岁差章动与恒星时的实现。
+// 用 ERFA 官方测试向量（t_erfa_c.c，随系数表一起生成）核对岁差章动与恒星时的实现。
 import { describe, expect, it } from 'vitest';
 import {
   anpm,
@@ -14,11 +14,11 @@ import {
   nutationArgs,
   obliquity,
 } from './earthorientation.ts';
-import { ERFA_TEST_VECTORS, type ErfaTestVector } from './tables/earthorientation.ts';
+import { type ErfaTestVector, requireTables } from './tables.ts';
 import type { Mat3 } from './vector.ts';
 
 function vector(fn: string): ErfaTestVector {
-  const v = ERFA_TEST_VECTORS.find((x) => x.fn === fn);
+  const v = requireTables().earthOrientation.testVectors.find((x) => x.fn === fn);
   if (!v) throw new Error(`缺少测试向量 ${fn}`);
   return v;
 }

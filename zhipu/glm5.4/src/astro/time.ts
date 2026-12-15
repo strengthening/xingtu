@@ -1,10 +1,10 @@
 // 时间尺度：UTC → TAI → TT → TDB，以及 UT1。
 //
 // 这是纯计算模块，不依赖 DOM / WebGL。闰秒与 UT1−UTC 表由
-// scripts/build-tables.ts 从 IERS 数据生成（见 tables/eop.ts），
-// 也可以通过 createTimeScales() 注入别的表以便测试。
+// scripts/build-tables.ts 从 IERS 数据生成到 data/build/web/tables/（见 tables.ts），
+// 运行时经 requireTables() 取用；也可以通过 createTimeScales() 注入别的表以便测试。
 
-import { LEAP_SECONDS, UT1_UTC } from './tables/eop.ts';
+import { type Tables, requireTables } from './tables.ts';
 
 /** 常数（IAU 2009 / SOFA 采用值）。 */
 export const SECONDS_PER_DAY = 86400;
@@ -151,7 +151,7 @@ export function deltaTApproxSeconds(year: number): number {
 const FIRST_LEAP_MJD = 41317;
 
 /** TAI − UTC（秒）。 */
-export function taiMinusUtc(mjdUtc: number, scales: TimeScales = DEFAULT_SCALES): number {
+export function taiMinusUtc(mjdUtc: number, scales: TimeScales = defaultScales()): number {
   const i = searchIndex(scales.leapSeconds, mjdUtc);
   return (i >= 0 ? scales.leapSeconds[i] : scales.leapSeconds[0])?.offset ?? 0;
 }
@@ -164,7 +164,7 @@ export function taiMinusUtc(mjdUtc: number, scales: TimeScales = DEFAULT_SCALES)
  */
 export function ut1MinusUtc(
   mjdUtc: number,
-  scales: TimeScales = DEFAULT_SCALES,
+  scales: TimeScales = defaultScales(),
 ): number | undefined {
   const t = scales.ut1;
   if (t.length === 0) return undefined;
@@ -206,10 +206,22 @@ export interface AstroTime {
   yearsJ2000: number;
 }
 
-const DEFAULT_SCALES: TimeScales = createTimeScales(
-  LEAP_SECONDS.map(([mjd, offset]) => ({ mjd, offset })),
-  UT1_UTC.map(([mjd, delta]) => ({ mjd, delta })),
-);
+let cachedScales: { tables: Tables; scales: TimeScales } | null = null;
+
+/** 由系数表里的闰秒表与 UT1−UTC 表构成的默认时间标度（按注入的表缓存）。 */
+function defaultScales(): TimeScales {
+  const tables = requireTables();
+  if (!cachedScales || cachedScales.tables !== tables) {
+    cachedScales = {
+      tables,
+      scales: createTimeScales(
+        tables.eop.leapSeconds.map(([mjd, offset]) => ({ mjd, offset })),
+        tables.eop.ut1Utc.map(([mjd, delta]) => ({ mjd, delta })),
+      ),
+    };
+  }
+  return cachedScales.scales;
+}
 
 /**
  * 把 UTC 儒略日换算到各时间尺度。
@@ -218,7 +230,7 @@ const DEFAULT_SCALES: TimeScales = createTimeScales(
  * - 1972 年之前 UTC 并非由闰秒定义，输入的时刻按 UT1（平太阳时）解释，
  *   再用 ΔT 得到 TT —— 这也是历史观测记录所用的时间，Stellarium 同样如此处理。
  */
-export function timeFromUtc(jdUtc: number, scales: TimeScales = DEFAULT_SCALES): AstroTime {
+export function timeFromUtc(jdUtc: number, scales: TimeScales = defaultScales()): AstroTime {
   const mjd = jdUtc - MJD_JD_OFFSET;
   const year = jdToDate(jdUtc) / (365.25 * msPerDay) + 1970;
   let tai: number;
@@ -263,7 +275,7 @@ export function timeFromUtc(jdUtc: number, scales: TimeScales = DEFAULT_SCALES):
   };
 }
 
-export function timeFromDate(ms: number, scales: TimeScales = DEFAULT_SCALES): AstroTime {
+export function timeFromDate(ms: number, scales: TimeScales = defaultScales()): AstroTime {
   return timeFromUtc(dateToJd(ms), scales);
 }
 

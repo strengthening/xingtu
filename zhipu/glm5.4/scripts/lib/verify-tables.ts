@@ -1,5 +1,6 @@
-// 用 ERFA 官方测试向量（随系数表一起生成）核对运行时的地球定向实现。
-// 由 scripts/build-tables.ts 在写出系数表之后调用。
+// 用 ERFA 官方测试向量（随系数表一起生成，存在清单里）核对运行时的地球定向实现。
+// 由 scripts/build-tables.ts 在写出系数表并注入注册表之后调用；向量从注册表里取，
+// 所以这里核对的是磁盘上那一份文件，而不是内存里的中间结果。
 import {
   cioLocator,
   earthRotationAngle,
@@ -15,9 +16,7 @@ import {
   anpm,
 } from '../../src/astro/earthorientation.ts';
 import type { Mat3 } from '../../src/astro/vector.ts';
-import { ERFA_TEST_VECTORS } from '../../src/astro/tables/earthorientation.ts';
-
-type Vector = (typeof ERFA_TEST_VECTORS)[number];
+import { type ErfaTestVector, requireTables } from '../../src/astro/tables.ts';
 
 interface Check {
   name: string;
@@ -26,14 +25,17 @@ interface Check {
   tol: number;
 }
 
-function vector(fn: string): Vector {
-  const v = ERFA_TEST_VECTORS.find((x) => x.fn === fn);
+function vector(fn: string): ErfaTestVector {
+  const v = requireTables().earthOrientation.testVectors.find((x) => x.fn === fn);
   if (!v) throw new Error(`缺少测试向量 ${fn}`);
   return v;
 }
 
-/** @returns 全部通过返回 true，并打印每项的误差。 */
-export function verifyTables(): boolean {
+/**
+ * @param verbose 逐项打印误差（否则只打印汇总行）
+ * @returns 全部通过返回 true（共 32 项）
+ */
+export function verifyTables(verbose = true): boolean {
   const checks: Check[] = [];
   const add = (name: string, got: number, expected: number, tol: number): void => {
     checks.push({ name, got, expected, tol });
@@ -146,9 +148,11 @@ export function verifyTables(): boolean {
     const pass = err <= c.tol;
     worst = Math.max(worst, err / c.tol);
     if (!pass) ok = false;
-    console.log(
-      `  ${pass ? '✓' : '✗'} ${c.name.padEnd(14)} 误差 ${err.toExponential(2)}（容差 ${c.tol.toExponential(1)}）`,
-    );
+    if (verbose || !pass) {
+      console.log(
+        `  ${pass ? '✓' : '✗'} ${c.name.padEnd(14)} 误差 ${err.toExponential(2)}（容差 ${c.tol.toExponential(1)}）`,
+      );
+    }
   }
   console.log(`  共 ${checks.length} 项；最差项达到官方容差的 ${(worst * 100).toFixed(2)}%`);
   return ok;

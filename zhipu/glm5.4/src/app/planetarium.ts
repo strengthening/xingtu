@@ -4,6 +4,7 @@
 import { type Vec3, cross, normalize } from '@/astro/vector.ts';
 import { timeFromDate, type AstroTime } from '@/astro/time.ts';
 import { anp, createSite, dirFromAltAz, type Observer, type SiteState } from '@/astro/observer.ts';
+import { getTables, loadTables } from '@/astro/tables.ts';
 import { npixOf, pixToVec } from '@/astro/healpix.ts';
 import { angleBetween } from '@/astro/vector.ts';
 import { starCountBrighterThan } from '@/data/star-format.ts';
@@ -153,6 +154,8 @@ export interface PlanetariumOptions {
   atmosphere?: Partial<AtmosphereConfig>;
   /** 天空文化数据目录（相对站点根），默认 `<base>sky` */
   skyDataUrl?: string;
+  /** 历表系数表目录（相对站点根，其下有 tables.json 与 tables.bin），默认 `<base>tables` */
+  tablesUrl?: string;
   /** HiPS 巡天图像服务地址（如 https://alasky.u-strasbg.fr/DSS/DSSColor/）；默认加载，null = 关闭 */
   hipsUrl?: string | null;
 }
@@ -263,6 +266,7 @@ export class Planetarium {
   } | null = null;
   private pinch: { dist: number } | null = null;
   private readonly skyDataUrl: string;
+  private readonly tablesUrl: string;
   private readonly fetchImpl: FetchLike | undefined;
   // 覆盖图层
   private gridEq = new PolylineSet();
@@ -305,6 +309,7 @@ export class Planetarium {
     this.jdUtc = opts.jdUtc ?? Date.now() / 86400000 + 2440587.5;
     this.atmosphere = { ...DEFAULT_ATMOSPHERE, ...(opts.atmosphere ?? {}) };
     this.skyDataUrl = opts.skyDataUrl ?? `${import.meta.env.BASE_URL}sky`.replace(/\/$/, '');
+    this.tablesUrl = opts.tablesUrl ?? `${import.meta.env.BASE_URL}tables`.replace(/\/$/, '');
     this.fetchImpl = opts.fetch;
     this.hipsUrl = opts.hipsUrl === undefined ? DEFAULT_HIPS_URL : opts.hipsUrl;
     const view = opts.view ?? {};
@@ -313,18 +318,23 @@ export class Planetarium {
       view.fovDeg ?? 70,
     );
     this.status.hdr = this.renderer.hdr;
-    this.updateSite();
+    // 天文条件（site / frame / bodies）要等历表系数表加载后才能算：见 init() 与 updateSite()
   }
 
-  /** 加载星表并开始渲染循环。 */
+  /**
+   * 加载历表系数表、星表与天空文化数据，然后开始渲染循环。
+   * 系数表是生成的数据文件（data/build/web/tables），不随代码打包：先加载并注入同步注册表，
+   * 之后的全部天文计算（经 requireTables()）才有表可取。
+   */
   async init(): Promise<void> {
-    // 天空文化数据与星表并行加载；前者失败不影响星图（只是没有连线与星名）
+    // 三者并行加载；天空文化数据失败不影响星图（只是没有连线与星名），系数表与星表失败则中止
     const [skyData] = await Promise.all([
       loadSkyData(this.skyDataUrl, this.fetchImpl).catch((e: unknown) => {
         this.onError?.(`天空文化数据加载失败：${e instanceof Error ? e.message : String(e)}`);
         return null;
       }),
       this.store.load(),
+      loadTables(this.tablesUrl, this.fetchImpl),
     ]);
     const levels = this.store.getCatalog().levels;
     const fine = levels.find((l) => l.order === FINE_ORDER);
@@ -499,6 +509,8 @@ export class Planetarium {
   // ---------------------------------------------------------------- 内部：天文条件
 
   private updateSite(force = false): void {
+    // 历表系数表尚未加载（构造之后、init() 完成之前）：init() 末尾会补算一次
+    if (!getTables()) return;
     const now = performance.now();
     // 时间流动时最多每 120 ms 重算一次（满幅 1° 视场下天空移动 < 0.5 像素）
     if (!force && now - this.lastSiteUpdate < 120) return;

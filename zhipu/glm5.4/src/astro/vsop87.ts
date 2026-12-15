@@ -1,35 +1,16 @@
 // VSOP87 行星理论（Bretagnon & Francou 1988，CDS VI/81）的运行时求值。
 //
-// 系数表由 scripts/build-tables.ts 从 CDS 原始文件截断生成：
+// 系数表由 scripts/build-tables.ts 从 CDS 原始文件截断生成到 data/build/web/tables/
+// （见 tables.ts），运行时经 requireTables() 取用：
 //   VSOP87A.*  八大行星日心日动黄道 J2000 直角坐标（AU）
 //   VSOP87E.sun 太阳质心坐标（AU）
 // 每个变量 = Σ_k T^k Σ A·cos(B + C·T)，T 为自 J2000（JD 2451545.0，TDB）的儒略千年数
 // （VSOP87 的 T 以 365250 天为单位，不是世纪！）。
 
 import type { Vec3 } from './vector.ts';
-import {
-  VSOP_EAR,
-  VSOP_JUP,
-  VSOP_MAR,
-  VSOP_MER,
-  VSOP_NEP,
-  VSOP_SAT,
-  VSOP_SUN,
-  VSOP_URA,
-  VSOP_VEN,
-} from './tables/vsop87.ts';
+import { type VsopBody, requireTables } from './tables.ts';
 
-const TERMS: Record<VsopBody, Float64Array> = {
-  mer: VSOP_MER,
-  ven: VSOP_VEN,
-  ear: VSOP_EAR,
-  mar: VSOP_MAR,
-  jup: VSOP_JUP,
-  sat: VSOP_SAT,
-  ura: VSOP_URA,
-  nep: VSOP_NEP,
-  sun: VSOP_SUN,
-};
+export type { VsopBody };
 
 /** VSOP87 时间单位的长度：一儒略千年（把每千年的速度换算成每天）。 */
 export const VSOP_DAYS_PER_UNIT = 365_250;
@@ -89,14 +70,11 @@ export function evaluateVsop(
  * 日心（sun 为质心）位置，日动黄道与 J2000 春分点，单位 AU。
  * @param t 自 J2000 的儒略千年数（TDB），见 vsopTime
  */
-/** VSOP87A 的八个行星 + VSOP87E 的太阳。 */
-export type VsopBody = 'mer' | 'ven' | 'ear' | 'mar' | 'jup' | 'sat' | 'ura' | 'nep' | 'sun';
-
 export function vsopPosition(body: VsopBody, t: number): Vec3 {
-  return evaluateVsop(TERMS[body], t, false).p;
+  return evaluateVsop(requireTables().vsop[body], t, false).p;
 }
 
 /** 位置（AU）与速度（AU/天）。 */
 export function vsopState(body: VsopBody, t: number): { p: Vec3; v: Vec3 } {
-  return evaluateVsop(TERMS[body], t, true);
+  return evaluateVsop(requireTables().vsop[body], t, true);
 }

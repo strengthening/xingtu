@@ -92,7 +92,7 @@ export const DATA_SOURCES: DataSource[] = [
   },
   {
     id: 'vsop87',
-    purpose: '行星与地球日心位置（截断系数表，随源码提交）',
+    purpose: '行星与地球日心位置（截断系数表：生成的数据文件，页面启动时加载）',
     title: 'VSOP87 planetary theory (CDS VI/81)',
     provider: 'P. Bretagnon, G. Francou (Bureau des Longitudes) / CDS',
     url: 'https://cdsarc.cds.unistra.fr/viz-bin/cat/VI/81',
@@ -103,7 +103,7 @@ export const DATA_SOURCES: DataSource[] = [
   },
   {
     id: 'elp82b',
-    purpose: '月球位置（截断系数表，随源码提交）',
+    purpose: '月球位置（截断系数表：生成的数据文件，页面启动时加载）',
     title: 'ELP2000-82B lunar theory (CDS VI/79)',
     provider: 'M. Chapront-Touzé, J. Chapront (Bureau des Longitudes) / CDS',
     url: 'https://cdsarc.cds.unistra.fr/viz-bin/cat/VI/79',
@@ -114,7 +114,7 @@ export const DATA_SOURCES: DataSource[] = [
   },
   {
     id: 'erfa',
-    purpose: 'IAU 2000A/2006 岁差章动系数与官方测试向量（截断系数表，随源码提交）',
+    purpose: 'IAU 2000A/2006 岁差章动系数与官方测试向量（截断系数表：生成的数据文件，页面启动时加载）',
     title: 'ERFA (Essential Routines for Fundamental Astronomy)',
     provider: 'NumFOCUS / IAU SOFA',
     url: 'https://github.com/liberfa/erfa',
@@ -137,7 +137,7 @@ export const DATA_SOURCES: DataSource[] = [
   },
   {
     id: 'iers',
-    purpose: 'UT1−UTC 与闰秒（地球定向参数，随源码提交的精简表）',
+    purpose: 'UT1−UTC 与闰秒（地球定向参数精简表：生成的数据文件，页面启动时加载）',
     title: 'IERS finals2000A（USNO / IERS Earth Orientation Data）',
     provider: 'International Earth Rotation and Reference Systems Service',
     url: 'https://www.iers.org/IERS/EN/DataProducts/EarthOrientationData/eop.html',

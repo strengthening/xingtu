@@ -2,20 +2,14 @@
 // 与官方 Fortran 子程序 ELP82B 逐式对应。
 //
 // 系数表由 scripts/lib/parse-elp.ts 从 CDS 的 36 个数据文件截断、
-// 并按 Fortran 的规则把常数修正并入幅度后生成。
+// 并按 Fortran 的规则把常数修正并入幅度后，由 scripts/build-tables.ts 生成到
+// data/build/web/tables/（见 tables.ts），运行时经 requireTables() 取用。
 //
 // 输出：月球地心位置，参考系为 J2000 平动黄道与 J2000 惯性春分点，单位 km。
 
 import type { Vec3 } from './vector.ts';
 import { polyVal } from './earthorientation.ts';
-import {
-  ELP,
-  ELP_MAIN_DIST,
-  ELP_MAIN_LAT,
-  ELP_MAIN_LON,
-  ELP_OTHER,
-  ELP_PLANETARY,
-} from './tables/elp82b.ts';
+import { requireTables } from './tables.ts';
 
 const RAD = 648000 / Math.PI; // 每弧度的角秒数
 const TAU = Math.PI * 2;
@@ -30,11 +24,11 @@ export interface ElpSeries {
   planetary: Float64Array;
 }
 
-export const ELP_SERIES: ElpSeries = {
-  main: [ELP_MAIN_LON, ELP_MAIN_LAT, ELP_MAIN_DIST],
-  other: ELP_OTHER,
-  planetary: ELP_PLANETARY,
-};
+/** 当前系数表里的 ELP 序列。 */
+export function elpSeries(): ElpSeries {
+  const e = requireTables().elp;
+  return { main: [e.mainLon, e.mainLat, e.mainDist], other: e.other, planetary: e.planetary };
+}
 
 /**
  * ELP82B 求和：返回经度（″）、纬度（″）、距离（km）三者的周期项之和
@@ -42,7 +36,7 @@ export const ELP_SERIES: ElpSeries = {
  */
 export function elpSum(series: ElpSeries, jdTdb: number): [number, number, number] {
   const t = (jdTdb - ELP_T0) / 36525;
-  const c = ELP;
+  const c = requireTables().elp.constants;
   const tp = [1, t, t * t, t * t * t, t * t * t * t];
 
   // Delaunay 辐角 del[i][k]：i = 0 D、1 太阳近点角 M′、2 F、3 Ω；k = 0..4 对应 t^k
@@ -146,7 +140,7 @@ export function elpToSpherical(
   sums: [number, number, number],
   t: number,
 ): { lon: number; lat: number; dist: number } {
-  const c = ELP;
+  const c = requireTables().elp.constants;
   const lon = (sums[0] / RAD + polyVal(c.w[0]!, t)) % TAU;
   return { lon: lon < 0 ? lon + TAU : lon, lat: sums[1] / RAD, dist: sums[2] * (c.a0 / c.ath) };
 }
@@ -159,8 +153,9 @@ export function elpToRectangular(lon: number, lat: number, dist: number, t: numb
   x1 *= Math.cos(lon);
   const x3 = dist * Math.sin(lat);
 
-  const pw0 = polyVal(ELP.rotP, t) * t;
-  const qw0 = polyVal(ELP.rotQ, t) * t;
+  const { rotP, rotQ } = requireTables().elp.constants;
+  const pw0 = polyVal(rotP, t) * t;
+  const qw0 = polyVal(rotQ, t) * t;
   const ra = 2 * Math.sqrt(1 - pw0 * pw0 - qw0 * qw0);
   const pwqw = 2 * pw0 * qw0;
   const pw2 = 1 - 2 * pw0 * pw0;
@@ -177,11 +172,11 @@ export function elpToRectangular(lon: number, lat: number, dist: number, t: numb
 /** 月球地心直角坐标（km，J2000 平动黄道与惯性春分点）。 @param jdTdb TDB 儒略日 */
 export function moonGeocentric(jdTdb: number): Vec3 {
   const t = (jdTdb - ELP_T0) / 36525;
-  const s = elpToSpherical(elpSum(ELP_SERIES, jdTdb), t);
+  const s = elpToSpherical(elpSum(elpSeries(), jdTdb), t);
   return elpToRectangular(s.lon, s.lat, s.dist, t);
 }
 
 /** 月球地心球坐标。 @param jdTdb TDB 儒略日 */
 export function moonSpherical(jdTdb: number): { lon: number; lat: number; dist: number } {
-  return elpToSpherical(elpSum(ELP_SERIES, jdTdb), (jdTdb - ELP_T0) / 36525);
+  return elpToSpherical(elpSum(elpSeries(), jdTdb), (jdTdb - ELP_T0) / 36525);
 }

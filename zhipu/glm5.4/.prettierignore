@@ -3,4 +3,3 @@ dist
 coverage
 data
 pnpm-lock.yaml
-src/astro/tables

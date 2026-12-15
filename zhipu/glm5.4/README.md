@@ -30,18 +30,18 @@
 ```bash
 pnpm install
 pnpm data:fetch      # 下载原始数据到 data/raw/（约 190 MB，全部来自 CDS / IERS / Stellarium 的公开地址）
-pnpm data:tables     # 生成天文系数表（VSOP87、ELP-82B、ERFA、IERS）→ src/astro/tables/
+pnpm data:tables     # 生成天文系数表（VSOP87、ELP-82B、ERFA、IERS）→ data/build/web/tables/
 pnpm data:stars      # 星表分块 → data/build/web/stars/
 pnpm data:sky        # 星名、星座连线、星官 → data/build/web/sky/
-pnpm data:verify     # 校验生成结果（星数、块数、文件大小、1629 万项检查）
+pnpm data:verify     # 校验生成结果（星数、块数、文件大小、系数表与 32 项 ERFA 测试向量、1629 万项检查）
 pnpm dev             # http://localhost:5173
 ```
 
-`data/build/web` 由 Vite 直接当作静态目录挂载；没有它 `pnpm dev` 会起来但页面报“星表加载失败”。巡天图像在运行时从 CDS 在线加载，需要联网（离线时其余功能照常）。
+`data/build/web` 由 Vite 直接当作静态目录挂载，页面启动时从那里加载历表系数表、星表与天空文化数据；没有它 `pnpm dev` 会起来但页面报“历表系数表加载失败”或“星表加载失败”。`pnpm test` 同样先要 `pnpm data:tables`（`tests/setup.ts` 把生成的系数表注入；与 Stellarium / Horizons / astropy 对照的参考值在 `tests/fixtures/`，已随仓库提交）。巡天图像在运行时从 CDS 在线加载，需要联网（离线时其余功能照常）。
 
 ```bash
 pnpm check           # prettier + eslint + tsc + vitest
-pnpm test            # 275 项测试（含与 Stellarium / JPL Horizons / astropy 的对照）
+pnpm test            # 286 项测试（含与 Stellarium / JPL Horizons / astropy 的对照）
 pnpm build           # 类型检查 + 生产构建 → dist/
 ```
 
@@ -49,7 +49,7 @@ pnpm build           # 类型检查 + 生产构建 → dist/
 
 **原始数据放在 `data/raw/`，生成结果放在 `data/build/`，两者都不进 git（见 `.gitignore`），也不进前端源码目录**；全部由 `scripts/` 下的脚本离线、可重复地生成。
 
-唯一的例外是历表系数表（`src/astro/tables/`，VSOP87 / ELP-82B / ERFA / IERS 的截断项，约 1 MB）：它们是算法常量而不是数据集，天文核心在启动时同步用到，所以由 `pnpm data:tables` 可重复生成后以 TS 源码形式随代码提交——与 ERFA、SOFA 自己把系数写在源码里的做法相同。
+历表系数表（VSOP87 / ELP-82B / ERFA / IERS 的截断项）也不例外，它们同样是生成的数据文件：`pnpm data:tables` 把它们写到 `data/build/web/tables/`（`tables.json` 82 KB + `tables.bin` 1.32 MB），不打包进 JS，也不提交。清单里不含生成时刻，同一份原始数据重复生成的文件逐字节相同（脚本末尾打印 SHA-256）。页面在 `Planetarium.init()` 里先加载它们并注入同步注册表（`src/astro/tables.ts`），之后天文核心照常是同步的纯函数；单元测试由 `tests/setup.ts` 从同一目录注入。
 
 ### 数据来源与许可（详见 `src/data/sources.ts`，页面「数据来源」面板也由它生成）
 
@@ -68,28 +68,31 @@ pnpm build           # 类型检查 + 生产构建 → dist/
 | 巡天图像 DSS colored     | CDS Strasbourg；原图 STScI/NASA                         | HiPS: ODbL-1.0；原图 © STScI/AURA 等，限非商业研究与教育使用并注明出处 |
 | 巡天图像 Pan-STARRS DR1  | CDS；PS1 Science Consortium                             | HiPS: ODbL-1.0；图像 © PS1 Science Consortium                          |
 
-### 生成数据的规模（`pnpm data:verify` 的输出）
+### 生成数据的规模（`pnpm data:verify` 与 `pnpm data:tables` 的输出）
 
 ```
 原始数据        190 MB（Tycho-2 166 MB，Hipparcos 9 MB，VSOP87 5.9 MB，IERS 4.0 MB，其余 < 3 MB）
 星表            2,541,026 颗星
-  亮星（≤ 8 等）   45,559 颗    1.28 MB（整表常驻 GPU）
+  亮星（≤ 8 等）   45,559 颗    1.22 MB（整表常驻 GPU）
   HEALPix order 2   192 块 / 172,807 颗 / 4.62 MB（粗层）
-  HEALPix order 5 12,480 块 / 2,495,467 颗 / 67.2 MB（细层，每块 22–1289 颗，按需加载）
+  HEALPix order 5 12,288 块 / 2,495,467 颗 / 67.2 MB（细层，每块 22–1289 颗，按需加载）
   合计              73.1 MB
 星空文化数据    680 KB：命名恒星 3,583 颗，西方 88 星座 / 148 条线，星官 312 个 / 420 条线，二十八宿
-前端代码        dist 约 1.1 MB（gzip 416 KB）
+历表系数表      1.40 MB（pnpm data:tables 的输出）：tables.json 82 KB + tables.bin 1.32 MB
+                  VSOP87 25,315 项、ELP2000-82B 2,246 项、IAU 2000A 章动 678 + 687 项、UT1−UTC 3,339 条
+前端代码        dist 的 JS + CSS 约 165 KB（gzip 62 KB），不含任何数据文件
 ```
 
 ## 架构
 
 ```
 scripts/            离线数据管线（tsx）：fetch-data → build-tables → build-stars / build-sky → verify-data
-src/astro/          天文计算核心，纯 TS，不依赖 DOM / WebGL
-  time.ts           时间标度（UTC / TT / TDB，儒略日）、IAU 2000A 章动、地球自转角
-  earthorientation  IERS UT1-UTC、极移（eop.ts 读取生成的表）
-  vsop87 / elp82b   行星与月球位置（生成的系数表）
-  observer.ts       观测者参考系：GCRS → 地平系、恒星时
+src/astro/          天文计算核心，纯 TS，不依赖 DOM / WebGL；系数表在调用时经 requireTables() 取用
+  time.ts           时间标度（UTC / TAI / TT / TDB / UT1、闰秒、儒略日）
+  earthorientation  IAU 2006 岁差、IAU 2000A 章动、格林尼治恒星时（与 ERFA 逐式对应）
+  vsop87 / moon     行星（VSOP87）与月球（ELP2000-82B）位置
+  tables.ts         历表系数表的接口：编码 / 解码、同步注册表、加载器（运行时从 data/build/web/tables/ 加载）
+  observer.ts       观测者参考系：GCRS → 地平系、地方恒星时、极移
   stars.ts          恒星视位置（与 GPU 路径 starVertexGpu 的公式一一对应）
   solarsystem.ts    太阳、月亮、行星的位置、月相、星等
   atmosphere.ts     大气折射（Bennett 1982）、大气质量（Kasten & Young）、天光亮度模型
@@ -122,7 +125,7 @@ tests/              与外部参考的对照：Stellarium Web（天狼星）、J
 - **天狼星 vs Stellarium Web**（任务要求 < 0.1°）：2026-01-01T18:00:00Z，上海 31.22222°N 121.45806°E。Stellarium 方位 216.5491°、视高度 33.4222°；本实现方位 216.5488°、视高度 33.4227°，**角距约 2″**（含大气折射）。
 - **恒星 vs astropy**：49 组不同时刻、不同地点、不同自行 / 视差 / 视向速度的恒星，地平坐标误差 < 0.02″（`tests/stars-altaz.test.ts`）。
 - **行星 / 月亮 / 太阳 vs JPL Horizons**：46 组赤经赤纬对照（`tests/horizons.test.ts`）。
-- **ERFA 系数表**：32 项与 ERFA 参考值逐项对比通过。
+- **历表系数表**：`pnpm data:tables` 写出后读回磁盘上的文件逐位校验，再用 ERFA 官方测试向量核对运行时实现，32 项全部通过（最差项为官方容差的 60%）；`src/astro/tables.test.ts` 另有 11 项，覆盖编解码往返、损坏文件被拒绝，以及表内容（章动表 678 + 687 项、VSOP87、ELP、IERS）。
 - **巡天图像对齐**：天狼星、参宿七、参宿二、参宿三、参宿五、五车二在 DSS 瓦片内的像素位置与映射结果的偏差 0.02°–0.11°（目视读图精度）；浏览器里 0.4° 视场下星表的星点落在巡天图像的星像上。
 - 数据管线：`pnpm data:verify` 做 1629 万项检查（星数、每块星等排序、位置与星等回读、连线端点可解析等），0 失败。
 
@@ -133,6 +136,7 @@ tests/              与外部参考的对照：Stellarium Web（天狼星）、J
 - 巡天图像只有两个服务（DSS colored 全天，Pan-STARRS DR1 仅 δ > −30°）；没有深空天体表，所以没有星系 / 星云的标签与详情。
 - HiPS 瓦片网格用 float32，视场角 < 0.05° 时图像可能有不到 1 像素的抖动（恒星此时走双精度路径）。
 - 大气与天光是面向显示的简化模型（见 `src/astro/atmosphere.ts` 文件头），不是 Krisciunas & Schaefer 的完整模型。
+- IERS 数据截至生成系数表时的 finals2000A（末尾为预报值）；更晚的时刻 UT1−UTC 按最后 400 天的平均斜率外推，重新运行 `pnpm data:fetch && pnpm data:tables` 即可更新。
 
 ## 下一阶段建议
 

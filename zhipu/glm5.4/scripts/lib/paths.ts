@@ -3,6 +3,7 @@
 //   data/raw/     原始数据（下载即用，永不提交）
 //   data/tmp/     中间产物
 //   data/build/   生成的数据；其中 data/build/web 作为站点静态目录
+//                 （stars/ 星表分块、sky/ 星空文化、tables/ 历表系数表）
 import { fileURLToPath } from 'node:url';
 
 export const PROJECT_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -17,7 +18,7 @@ export const RAW_DIR = path('data', 'raw');
 export const TMP_DIR = path('data', 'tmp');
 export const BUILD_DIR = path('data', 'build');
 export const WEB_DATA_DIR = path('data', 'build', 'web');
-export const TABLES_DIR = path('src', 'astro', 'tables');
+export const TABLES_DIR = path('data', 'build', 'web', 'tables');
 
 export function formatBytes(n: number): string {
   if (!Number.isFinite(n)) return '—';

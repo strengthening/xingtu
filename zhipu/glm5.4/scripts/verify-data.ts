@@ -1,6 +1,7 @@
-// 校验生成的数据：分块星表（结构、统计、已知恒星）与星空素材（连线引用的恒星都存在）。
+// 校验生成的数据：分块星表（结构、统计、已知恒星）、星空素材（连线引用的恒星都存在）
+// 与历表系数表（可解码、行数完整、运行时实现通过 ERFA 官方测试向量）。
 //
-//   pnpm data:verify        # 需要 data/raw 与已生成的 data/build/web
+//   pnpm data:verify        # 需要 data/raw 与已生成的 data/build/web（先 pnpm data:tables / data:stars / data:sky）
 //
 // 任何一项不通过都以非零状态退出，可用于 CI 或发布前检查。
 
@@ -19,7 +20,11 @@ import {
 } from '../src/data/star-format.ts';
 import { queryCone, raDecToPixIndex } from '../src/astro/healpix.ts';
 import { dirFromRaDec } from '../src/astro/vector.ts';
-import { RAW_DIR, WEB_DATA_DIR, formatBytes, formatInt } from './lib/paths.ts';
+import { setTables, VSOP_BODIES } from '../src/astro/tables.ts';
+import { RAW_DIR, TABLES_DIR, WEB_DATA_DIR, formatBytes, formatInt } from './lib/paths.ts';
+import { readGeneratedTables } from './lib/load-tables.ts';
+import { verifyTables as verifyErfaVectors } from './lib/verify-tables.ts';
+import { KNOWN_LEAP_SECONDS } from './lib/parse-iers.ts';
 
 const DEG = Math.PI / 180;
 let failures = 0;
@@ -71,6 +76,11 @@ function header(): void {
     'stellarium/chinese/index.json',
     'stellarium/common_star_names.fab',
     'iers/finals2000A.all',
+    'vsop87/VSOP87A.ear',
+    'vsop87/VSOP87E.sun',
+    'elp82b/ELP1',
+    'erfa/nut06a.c',
+    'erfa/s06.c',
   ];
   for (const rel of required) {
     const ok = existsSync(`${RAW_DIR}/${rel}`);
@@ -451,6 +461,54 @@ function verifySky(hips: Set<number>): void {
   );
 }
 
+/** 历表系数表：两个文件都在、能解码、行数与结构完整，磁盘上这一份表通过 ERFA 官方测试向量。 */
+function verifyTableFiles(): void {
+  console.log('\n== 历表系数表 ==');
+  const jsonFile = `${TABLES_DIR}/tables.json`;
+  const binFile = `${TABLES_DIR}/tables.bin`;
+  if (!existsSync(jsonFile) || !existsSync(binFile)) {
+    check(false, '缺少 data/build/web/tables/（先运行 pnpm data:tables）');
+    return;
+  }
+  const t = readGeneratedTables();
+  setTables(t);
+  const e = t.earthOrientation;
+  const nutLs = e.nutLs.length / 11;
+  const nutPl = e.nutPl.length / 17;
+  check(nutLs === 678 && nutPl === 687, `IAU 2000A 章动表 ${nutLs} + ${nutPl} 项 ≠ 678 + 687`);
+  check(e.s06.terms.reduce((n, a) => n + a.length, 0) === 660, 'CIO 定位参数级数应为 66 项');
+  let vsopTerms = 0;
+  let badRows = 0;
+  for (const b of VSOP_BODIES) {
+    const a = t.vsop[b];
+    vsopTerms += a.length / 5;
+    for (let i = 0; i < a.length; i += 5) if (a[i] !== 1 && a[i] !== 2 && a[i] !== 3) badRows++;
+  }
+  check(badRows === 0, `VSOP87 有 ${badRows} 行的变量编号不是 1..3`);
+  check(vsopTerms > 20_000, `VSOP87 只保留了 ${vsopTerms} 项`);
+  const m = t.elp;
+  const elpTerms =
+    m.mainLon.length / 5 +
+    m.mainLat.length / 5 +
+    m.mainDist.length / 5 +
+    m.other.length / 9 +
+    m.planetary.length / 16;
+  check(elpTerms > 2000, `ELP2000-82B 只保留了 ${elpTerms} 项`);
+  const leap = t.eop.leapSeconds;
+  check(
+    leap.length === KNOWN_LEAP_SECONDS.length &&
+      leap.every((l, i) => l[1] === KNOWN_LEAP_SECONDS[i]!.offset),
+    '闰秒表与 IERS / IETF 公布值不一致',
+  );
+  check(t.eop.ut1Utc.length > 3000 && t.eop.polarMotion.length > 600, 'UT1−UTC 或极移样本过少');
+  console.log(
+    `  tables.json ${formatBytes(readFileSync(jsonFile).byteLength)} + tables.bin ${formatBytes(readFileSync(binFile).byteLength)}：` +
+      `VSOP87 ${formatInt(vsopTerms)} 项，ELP2000-82B ${formatInt(elpTerms)} 项，章动 ${nutLs + nutPl} 项，` +
+      `UT1−UTC ${formatInt(t.eop.ut1Utc.length)} 条，极移 ${formatInt(t.eop.polarMotion.length)} 条`,
+  );
+  check(verifyErfaVectors(false), 'ERFA 官方测试向量自检未通过');
+}
+
 function main(): void {
   const missingRaw = !existsSync(RAW_DIR);
   header();
@@ -460,6 +518,7 @@ function main(): void {
   }
   const { hips, total } = verifyStars();
   verifySky(hips);
+  verifyTableFiles();
   console.log(
     `\n${failures === 0 ? '✓' : '✗'} 数据校验完成：${checks} 项检查，${failures} 项失败；星表 ${formatInt(total)} 颗`,
   );

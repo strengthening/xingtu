@@ -2,7 +2,7 @@
 // 自行 + 视差 + 光行差 + 引力偏转（Hipparcos-2 参数）→ 岁差章动 → 极移与地球自转 → 站点地平坐标。
 // 参考数据见 data/tmp/astropy/ref.py（生成 tests/fixtures/stars-altaz.json，不随仓库分发）。
 import { describe, expect, it } from 'vitest';
-import { LEAP_SECONDS } from '@/astro/tables/eop.ts';
+import { requireTables } from '@/astro/tables.ts';
 import { type Observer, createSite } from '@/astro/observer.ts';
 import { type StarAstro, starHorizontal } from '@/astro/stars.ts';
 import { calendarToJd, createTimeScales, timeFromUtc } from '@/astro/time.ts';
@@ -88,7 +88,7 @@ describe('恒星地平坐标 vs astropy', () => {
       const [starId, siteId, iso] = key.split('|') as [string, string, string];
       const jdUtc = jdOfIso(iso);
       // 用与参考计算相同的 UT1−UTC 与极移（2050 年的外推值两边可能不同，故显式传入）
-      const leapSeconds = LEAP_SECONDS.map(([mjd, offset]) => ({ mjd, offset }));
+      const leapSeconds = requireTables().eop.leapSeconds.map(([mjd, offset]) => ({ mjd, offset }));
       const mjd = jdUtc - 2400000.5;
       const scales = createTimeScales(leapSeconds, [
         { mjd: mjd - 1, delta: ref.dut1 },
