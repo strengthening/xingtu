@@ -278,7 +278,8 @@ export class Planetarium {
   private bodyData = new Float32Array(BODY_INSTANCE_FLOATS * 16);
   private exposureValid = false;
   private exposureTime = 0;
-  private readonly hipsUrl: string | null;
+  private hipsUrl: string | null;
+  private hipsToken = 0;
   // 巡天瓦片：视锥查询缓存、本帧绘制列表、LRU 保留集
   private hipsQuery = { key: '', order: 0, tiles: [] as number[] };
   private hipsCoarse: HipsDrawTile[] = [];
@@ -349,16 +350,38 @@ export class Planetarium {
   private loadHips(): void {
     if (!this.hipsUrl) return;
     this.hipsState = 'loading';
-    loadHips(this.hipsUrl, { fetchImpl: this.fetchImpl, maxTiles: 220 })
+    const url = this.hipsUrl;
+    const token = ++this.hipsToken;
+    loadHips(url, { fetchImpl: this.fetchImpl, maxTiles: 220 })
       .then((cache) => {
+        // 期间用户切换了巡天：丢弃这次结果
+        if (token !== this.hipsToken || this.disposed) return;
         this.hips = cache;
         this.hipsState = 'ready';
         this.hipsQuery.key = '';
       })
       .catch((e: unknown) => {
+        if (token !== this.hipsToken) return;
         this.hipsState = 'error';
         this.onError?.(`巡天图像不可用：${e instanceof Error ? e.message : String(e)}`);
       });
+  }
+
+  /** 当前巡天图像服务地址（null = 关闭）。 */
+  get hipsServiceUrl(): string | null {
+    return this.hipsUrl;
+  }
+
+  /** 切换巡天图像服务（null 关闭）：释放旧瓦片的 GPU 资源，重新加载。 */
+  setHips(url: string | null): void {
+    if (url === this.hipsUrl) return;
+    this.hipsToken++;
+    if (this.hips) this.renderer.releaseHipsTiles(this.hips.allTiles());
+    this.hips = null;
+    this.hipsQuery.key = '';
+    this.hipsUrl = url;
+    this.hipsState = url ? 'loading' : 'off';
+    this.loadHips();
   }
 
   // ---------------------------------------------------------------- 查询与设置
@@ -387,6 +410,14 @@ export class Planetarium {
 
   setTime(jdUtc: number): void {
     this.jdUtc = jdUtc;
+    this.updateSite(true);
+  }
+
+  /** 设置大气参数（消光、天光、气压、气温）与总开关。 */
+  setAtmosphere(cfg: AtmosphereConfig, on = this.atmosphereOn): void {
+    this.atmosphere = { ...cfg };
+    this.atmosphereOn = on;
+    this.exposureValid = false;
     this.updateSite(true);
   }
 

@@ -141,6 +141,11 @@ export class HipsTileCache {
     return this.tiles.size;
   }
 
+  /** 缓存中的全部瓦片（丢弃服务前释放 GPU 资源用）。 */
+  allTiles(): HipsTile[] {
+    return [...this.tiles.values()];
+  }
+
   /** 取瓦片；不在缓存里就创建并开始加载（已存在则原样返回）。 */
   request(order: number, ipix: number): HipsTile {
     const key = hipsTileKey(order, ipix);
