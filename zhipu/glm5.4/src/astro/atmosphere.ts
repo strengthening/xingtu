@@ -44,9 +44,13 @@ export const MOON_GLOW_LUMINANCE =
 
 const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x));
 
-/** 气压气温对折射的缩放因子。 */
+/** 气压气温对折射的缩放因子（1010 毫巴、10 °C 时为 1）。 */
+export function refractionScalePt(pressureMbar: number, temperatureC: number): number {
+  return (pressureMbar / 1010) * (283 / (273 + temperatureC));
+}
+
 function refractionScale(cfg: AtmosphereConfig): number {
-  return (cfg.pressureMbar / 1010) * (283 / (273 + cfg.temperatureC));
+  return refractionScalePt(cfg.pressureMbar, cfg.temperatureC);
 }
 
 /**
@@ -138,12 +142,18 @@ export interface SkyBrightness {
   magPerArcsec2: number;
 }
 
-/** 双 Henyey–Greenstein 散射相函数，归一化到 ρ = 90° 处为 1。 */
-function scatteringPhase(rho: number): number {
+/**
+ * 双 Henyey–Greenstein 散射相函数，归一化到 ρ = 90° 处为 1；峰值（朝向月亮方向）封顶为
+ * SCATTERING_PHASE_MAX。纯 HG(0.8) 在月亮近旁（ρ → 0）会到 60 以上，整个小视场都会被冲成白色，
+ * 封顶后月亮周围是一圈渐弱的光晕而不是一片白。
+ */
+export const SCATTERING_PHASE_MAX = 12;
+
+export function scatteringPhase(rho: number): number {
   const hg = (g: number, cosT: number): number =>
     (1 - g * g) / (4 * Math.PI * (1 + g * g - 2 * g * cosT) ** 1.5);
   const f = (c: number): number => 0.5 * hg(0.8, c) + 0.5 * hg(-0.5, c);
-  return f(Math.cos(rho)) / f(0);
+  return Math.min(SCATTERING_PHASE_MAX, f(Math.cos(rho)) / f(0));
 }
 
 /** 太阳高度角（度）→ 天顶相对自然夜天光的亮度比的对数。经验曲线，见文件头。 */

@@ -29,10 +29,17 @@ import {
   DEFAULT_ATMOSPHERE,
   NATURAL_SKY_LUMINANCE,
   refractionFromApparent,
+  refractionScalePt,
   refractedDirection,
   skyBrightness,
 } from '@/astro/atmosphere.ts';
-import { computeBodies, type BodyState } from '@/astro/solarsystem.ts';
+import { BODIES, computeBodies, type BodyId, type BodyState } from '@/astro/solarsystem.ts';
+import {
+  buildBodyInstances,
+  surfaceLuminance,
+  type PickedBody,
+  BODY_INSTANCE_FLOATS,
+} from '@/render/bodies.ts';
 import {
   azimuthalGrid,
   cardinalDirs,
@@ -163,7 +170,9 @@ export class Planetarium {
   showChinese = false;
   showLabels = true;
   showCardinals = true;
-  /** 天顶天光亮度（cd/m²），曝光参考 */
+  /** 绘制太阳、月亮与行星 */
+  showBodies = true;
+  /** 曝光参考亮度（cd/m²）：视线中心处的天光，经平滑；大气关闭时为自然夜天光 */
   skyLuminance = NATURAL_SKY_LUMINANCE;
   /** 地面的界限（真高度角，弧度）：折射开启时约 −29′ */
   horizonRad = 0;
@@ -178,7 +187,7 @@ export class Planetarium {
   /** 星名标签与连线端点 */
   readonly anchors = new SkyAnchors();
 
-  onPick: ((picked: PickedStar | null) => void) | null = null;
+  onPick: ((picked: PickedStar | PickedBody | null) => void) | null = null;
   onStatus: ((status: PlanetariumStatus) => void) | null = null;
   /** 每帧的标签布局结果（界面层据此更新 DOM） */
   onLabels: ((labels: readonly PlacedLabel[]) => void) | null = null;
@@ -234,6 +243,9 @@ export class Planetarium {
   private gridCenter: Vec3 | null = null;
   private gridFov = 0;
   private labelCandidates: LabelCandidate[] = [];
+  private bodyData = new Float32Array(BODY_INSTANCE_FLOATS * 16);
+  private exposureValid = false;
+  private exposureTime = 0;
   private placedLabels: PlacedLabel[] = [];
 
   readonly canvas: HTMLCanvasElement;
@@ -326,6 +338,14 @@ export class Planetarium {
     return this.site.time;
   }
 
+  /** 恒星的显示名：中文名 / IAU 专名 / 拜耳名；没有命名为 null。 */
+  starName(hip: number): { title: string; iau?: string; bayer?: string } | null {
+    const n = this.skyData?.names.get(hip);
+    if (!n) return null;
+    const title = n.zh ?? n.iau ?? n.bayer;
+    return title ? { title, iau: n.iau, bayer: n.bayer } : null;
+  }
+
   /** 生效的消光系数（星等/大气质量）；大气关闭时为 0。 */
   get extinction(): number {
     return this.atmosphereOn ? this.atmosphere.extinction : 0;
@@ -333,6 +353,49 @@ export class Planetarium {
 
   set extinction(k: number) {
     this.atmosphere.extinction = k;
+  }
+
+  /** 视线方向 dir（地平系）附近的天光亮度（cd/m²，只含散射光，不含日月圆面）；大气关闭时取自然夜天光。 */
+  skyLuminanceAt(dir: Vec3): number {
+    if (!this.atmosphereOn) return NATURAL_SKY_LUMINANCE;
+    const sun = this.bodies[0];
+    const moon = this.bodies[1];
+    if (!sun || !moon) return NATURAL_SKY_LUMINANCE;
+    const alt = Math.asin(Math.max(-1, Math.min(1, dir[1])));
+    return skyBrightness(
+      Math.max(0, alt),
+      angleBetween(dir, sun.dirHor),
+      angleBetween(dir, moon.dirHor),
+      {
+        sunAlt: (sun.altDeg * Math.PI) / 180,
+        moonAlt: (moon.altDeg * Math.PI) / 180,
+        moonIlluminated: moon.illuminatedFraction,
+      },
+      this.atmosphere,
+    ).luminance;
+  }
+
+  /**
+   * 曝光参考亮度：视线中心处的天光（眼睛适应的是眼前这片天空，而不是天顶——否则盯着月亮看时
+   * 整个视场都会被月光散射冲成灰色）。按时间常数 ADAPTATION_SECONDS 平滑，模拟眼睛的适应过程。
+   */
+  private updateExposureReference(center: Vec3, now: number): void {
+    const target = this.skyLuminanceAt(center);
+    if (!this.exposureValid) {
+      this.skyLuminance = target;
+      this.exposureValid = true;
+      this.exposureTime = now;
+      return;
+    }
+    const dt = Math.min(1, Math.max(0, (now - this.exposureTime) / 1000));
+    this.exposureTime = now;
+    this.skyLuminance += (target - this.skyLuminance) * (1 - Math.exp(-dt / ADAPTATION_SECONDS));
+  }
+
+  /** 立刻把曝光参考设为当前视线中心的天光（跳过适应平滑；截图与测试用）。 */
+  snapExposure(): void {
+    this.exposureValid = false;
+    this.render();
   }
 
   /** 地平系方向 → 视位置（大气关闭时原样返回）。 */
@@ -359,25 +422,7 @@ export class Planetarium {
     this.gridKey = '';
     this.bodies = computeBodies(site);
     this.horizonRad = this.atmosphereOn ? -refractionFromApparent(0, this.atmosphere) : 0;
-    // 曝光参考：天顶的天光亮度
-    if (this.atmosphereOn) {
-      const sun = this.bodies[0]!;
-      const moon = this.bodies[1]!;
-      const zen: Vec3 = [0, 1, 0];
-      this.skyLuminance = skyBrightness(
-        Math.PI / 2,
-        angleBetween(zen, sun.dirHor),
-        angleBetween(zen, moon.dirHor),
-        {
-          sunAlt: (sun.altDeg * Math.PI) / 180,
-          moonAlt: (moon.altDeg * Math.PI) / 180,
-          moonIlluminated: moon.illuminatedFraction,
-        },
-        this.atmosphere,
-      ).luminance;
-    } else {
-      this.skyLuminance = NATURAL_SKY_LUMINANCE;
-    }
+    this.exposureValid = false;
     if (this.skyData) {
       this.anchors.update(this.exactKeyMeta(), site);
       this.anchors.toHorizon(
@@ -448,8 +493,9 @@ export class Planetarium {
 
   private viewConeRadius(): number {
     const aspect = this.widthCss / Math.max(1, this.heightCss);
-    // 余量：光行差 20″ 与光线偏转，再加 1′
-    return Math.min(Math.PI, viewConeRadius(this.camera.getFovDeg(), aspect) + (90 / 3600) * DEG);
+    // 余量：光行差 20″ 与光线偏转，再加 1′；折射开启时地平以下的星会被抬升最多 29′
+    const margin = (90 / 3600) * DEG + (this.atmosphereOn ? (31 / 60) * DEG : 0);
+    return Math.min(Math.PI, viewConeRadius(this.camera.getFovDeg(), aspect) + margin);
   }
 
   /** 组装本帧要画的块与候选块，并请求活动层缺的块（含被 LRU 淘汰后再次进入视场的块）。 */
@@ -533,6 +579,7 @@ export class Planetarium {
     const basis = cam.getBasis();
     const scale = cam.getNdcScale();
     const fov = cam.getFovDeg();
+    this.updateExposureReference(basis.center, performance.now());
     const limit = this.magLimit;
     const dpr = this.renderer.dpr;
     let exact: ExactStars | null = null;
@@ -548,6 +595,7 @@ export class Planetarium {
           this.viewCenterIcrs(),
           Math.cos(cone),
           this.rvByHip,
+          this.atmosphereOn ? (d) => refractedDirection(d, this.atmosphere) : null,
         );
         this.exactKey = key;
       }
@@ -565,12 +613,32 @@ export class Planetarium {
     const lines = this.buildOverlays(basis, scale, fov);
     const sun = this.bodies[0];
     const moon = this.bodies[1];
+    const bodyCount = this.showBodies
+      ? buildBodyInstances(
+          {
+            bodies: this.bodies,
+            basis,
+            scale,
+            widthPx: this.renderer.width,
+            heightPx: this.renderer.height,
+            dpr,
+            intensityScale: this.renderer.intensityScaleFor(this.skyLuminance),
+            extinction: this.extinction,
+            refract: (d) => this.refracted(d),
+            sunHalo: SUN_HALO_GAIN * this.skyLuminance,
+          },
+          this.bodyData,
+        )
+      : 0;
     this.renderer.render({
       frame: this.frame,
       basis,
       scale,
       magLimit: limit,
       extinction: this.extinction,
+      refraction: this.atmosphereOn
+        ? refractionScalePt(this.atmosphere.pressureMbar, this.atmosphere.temperatureC)
+        : 0,
       tiles: this.drawList,
       exact,
       skyColor: [0, 0, 0],
@@ -586,6 +654,8 @@ export class Planetarium {
             }
           : null,
       ...lines,
+      bodies: bodyCount > 0 ? this.bodyData : null,
+      bodyCount,
     });
     this.updateLabels(basis, scale, fov);
     // 状态
@@ -754,6 +824,32 @@ export class Planetarium {
           size: an.mag < 1.5 ? 13 : 12,
           cls: an.name.zh || an.name.iau ? 'star' : 'bayer',
           alt: a.alts[i]!,
+        });
+      }
+    }
+    if (this.showBodies && this.showLabels) {
+      // 太阳、月亮与行星：圆面（或光晕）明亮到可见时才标名
+      const exposure = this.renderer.exposureFor(this.skyLuminance);
+      const scalePx = (this.camera.getNdcScale() * this.heightCss) / 2;
+      for (const b of this.bodies) {
+        const info = BODIES.find((x) => x.id === b.id);
+        if (!info) continue;
+        const lum =
+          surfaceLuminance(b.magnitude, b.angularRadius) *
+          Math.min(1, Math.PI * (b.angularRadius * 206264.8) ** 2);
+        if (lum * exposure < 0.25) continue;
+        const v = this.refracted(b.dirHor);
+        const discPx = Math.max(b.angularRadius * scalePx, 3);
+        cands.push({
+          id: `b:${b.id}`,
+          text: info.nameZh,
+          dir: v,
+          priority: b.magnitude,
+          size: 13,
+          cls: 'body',
+          dx: discPx + 5,
+          dy: -discPx - 4,
+          alt: (b.altDeg * Math.PI) / 180,
         });
       }
     }
@@ -964,30 +1060,81 @@ export class Planetarium {
     this.camera.zoom(0.5, this.dirAt(e.clientX, e.clientY));
   };
 
-  /** 在屏幕坐标处点选最近的恒星。 */
-  pick(clientX: number, clientY: number): PickedStar | null {
+  /** 在屏幕坐标处点选：先试太阳/月亮/行星的圆面，再找最近的恒星。 */
+  pick(clientX: number, clientY: number): PickedStar | PickedBody | null {
     const dir = this.dirAt(clientX, clientY);
-    const radius = angularRadius(this.camera.getFovDeg(), (12 / Math.max(1, this.heightCss)) * 2);
+    const fov = this.camera.getFovDeg();
+    const radius = angularRadius(fov, (12 / Math.max(1, this.heightCss)) * 2);
+    const body = this.showBodies ? this.pickBody(dir, fov) : null;
+    if (body) {
+      this.onPick?.(body);
+      return body;
+    }
     const limit = this.magLimit;
     let picked: PickedStar | null = null;
-    if (this.camera.getFovDeg() < EXACT_FOV_DEG && this.exact.count > 0) {
+    if (fov < EXACT_FOV_DEG && this.exact.count > 0) {
       const i = this.exact.nearest(dir, radius);
       if (i >= 0) {
         const h = this.exact.dirOf(i);
         picked = {
+          kind: 'star',
           record: recordOf(this.exact.refs[i]!),
           ref: this.exact.refs[i]!,
           dir: h,
           separation: angleBetween(h, dir),
-          alt: Math.asin(Math.max(-1, Math.min(1, h[1]))),
+          alt: this.exact.alts[i]!,
           az: anp(Math.atan2(h[2], h[0])),
         };
       }
     } else {
-      picked = pickStar(dir, radius, this.candidates, limit, this.site, this.rvByHip);
+      picked = pickStar(
+        dir,
+        radius,
+        this.candidates,
+        limit,
+        this.site,
+        this.rvByHip,
+        this.atmosphereOn ? (d) => refractedDirection(d, this.atmosphere) : null,
+      );
     }
     this.onPick?.(picked);
     return picked;
+  }
+
+  /** 方向 dir 附近（角距 radius 内或落在圆面上）的天体。 */
+  pickBody(dir: Vec3, fovDeg: number): PickedBody | null {
+    let best: PickedBody | null = null;
+    let bestSep = Infinity;
+    for (const b of this.bodies) {
+      const v = this.refracted(b.dirHor);
+      const sep = angleBetween(v, dir);
+      // 命中范围：圆面本身，或 12 像素（取大者）
+      const reach = Math.max(
+        b.angularRadius,
+        angularRadius(fovDeg, (12 / this.renderer.height) * 2),
+      );
+      if (sep > reach) continue;
+      if (sep < bestSep) {
+        bestSep = sep;
+        const info = BODIES.find((x) => x.id === b.id);
+        best = {
+          kind: 'body',
+          id: b.id as BodyId,
+          nameZh: info?.nameZh ?? b.id,
+          nameEn: info?.nameEn ?? b.id,
+          magnitude: b.magnitude,
+          angularRadiusDeg: (b.angularRadius * 180) / Math.PI,
+          illuminatedFraction: b.illuminatedFraction,
+          phaseAngleDeg: b.phaseAngleDeg,
+          distAu: b.distAu,
+          raDeg: b.raDeg,
+          decDeg: b.decDeg,
+          altDeg: b.altDeg,
+          azDeg: b.azDeg,
+        };
+      }
+    }
+    return best;
   }
 
   dispose(): void {
@@ -998,6 +1145,11 @@ export class Planetarium {
     this.renderer.dispose();
   }
 }
+
+/** 太阳光晕振幅相对天光亮度的倍数。 */
+const SUN_HALO_GAIN = 6;
+/** 眼睛适应的时间常数（秒）。 */
+const ADAPTATION_SECONDS = 0.4;
 
 /** 方位标签居中放置：估算文字宽度的一半，作为负的水平偏移。 */
 function estimateHalf(text: string): number {

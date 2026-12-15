@@ -270,3 +270,15 @@ body {
   color: var(--fg);
   background: rgba(127, 180, 255, 0.22);
 }
+
+.label.body {
+  --label: #f0d9a8;
+  font-weight: 500;
+}
+
+.card h2 small {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 12px;
+  margin-left: 6px;
+}

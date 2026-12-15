@@ -32,6 +32,7 @@ uniform vec2 uViewport;     // 设备像素
 uniform float uDpr;         // 设备像素 / CSS 像素
 uniform float uMagLimit;    // 星等上限
 uniform float uExtinction;  // 大气消光系数（星等/大气质量），0 = 关闭
+uniform float uRefraction;  // 大气折射的气压气温缩放，0 = 关闭
 // 以自然夜天亮度为单位的恒星强度 → HDR 缓冲的 cd/m²（没有 HDR 目标时再乘上曝光）
 uniform float uIntensityScale;
 uniform sampler2D uColorLut;
@@ -75,6 +76,28 @@ vec3 starAppearance(float mag, float sinAlt) {
   return vec3(size, intensity, halo);
 }
 
+// Bennett (1982) 折射量（弧度），自变量为视高度角；与 astro/atmosphere.ts 一致
+float bennett(float hApp) {
+  float d = degrees(hApp);
+  return radians((1.02 / tan(radians(d + 10.3 / (d + 5.11)))) / 60.0) * uRefraction;
+}
+
+// 真位置 → 视位置：解 h_app = h_true + R(h_app) 的不动点，迭代五次（地平附近误差 < 0.01″）；
+// 地平以下按线性衰减撤去折射量。与 refractedDirection() 一致
+vec3 refractDir(vec3 d) {
+  float alt = asin(clamp(d.y, -1.0, 1.0));
+  float az = atan(d.z, d.x);
+  float ha = max(alt, radians(-1.0));
+  float r = bennett(ha);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  if (alt < radians(-1.0)) r *= max(0.0, 1.0 - (radians(-1.0) - alt) / radians(2.0));
+  float h = alt + r;
+  return vec3(cos(h) * cos(az), sin(h), cos(h) * sin(az));
+}
+
 void main() {
   float mag = float(aMag) * 0.01 - 4.0;
   if (mag > uMagLimit) {
@@ -116,15 +139,16 @@ void main() {
   // 一阶光行差：Δn = β − (β·n)n
   n = normalize(n + uBeta - dot(uBeta, n) * n);
 
-  // 地平系 → 屏幕立体投影
+  // 地平系 → （大气折射）→ 屏幕立体投影
   vec3 h = uToHorizon * n;
+  vec3 app = starAppearance(mag, h.y); // 消光按真高度角
+  if (uRefraction > 0.0) h = refractDir(h);
   float w = 1.0 + dot(h, uCenter);
   if (w < 0.05) {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
     return;
   }
   vec2 ndc = vec2(dot(h, uRight), dot(h, uUp)) * (2.0 / w) * uScale;
-  vec3 app = starAppearance(mag, h.y);
   float sigma = max(SIGMA_MIN_PX, SIGMA_RATIO * app.x);
   float halfPx = max(app.x * (1.0 + HALO_EXTENT * app.z / HALO_GAIN), 3.0 * sigma + 0.5);
   // 屏幕外裁剪必须按整颗星（4 个顶点一致）判断：若只裁掉部分顶点，三角形条带会从屏幕中心拉出细长的楔形
@@ -235,9 +259,17 @@ uniform sampler2D uImage;
 uniform float uExposure;
 in vec2 vUv;
 out vec4 fragColor;
+// 抖动：打散暗部渐变在 8 位帧缓冲上的色带
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 void main() {
   vec3 c = texture(uImage, vUv).rgb;
-  fragColor = vec4(vec3(1.0) - exp(-c * uExposure), 1.0);
+  vec3 d = vec3(1.0) - exp(-c * uExposure);
+  d += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
+  fragColor = vec4(clamp(d, 0.0, 1.0), 1.0);
 }
 `;
 
@@ -291,7 +323,7 @@ float airmassOf(float altDeg) {
 float scatteringPhase(float cosRho) {
   float hg1 = (1.0 - 0.64) / (12.566370614359172 * pow(1.64 - 1.6 * cosRho, 1.5));
   float hg2 = (1.0 - 0.25) / (12.566370614359172 * pow(1.25 + 1.0 * cosRho, 1.5));
-  return (0.5 * hg1 + 0.5 * hg2) / 0.0281730725; // 除以 ρ = 90° 处的值（与 atmosphere.ts 的 scatteringPhase 一致）
+  return min(12.0, (0.5 * hg1 + 0.5 * hg2) / 0.0281730725); // 除以 ρ = 90° 处的值并封顶（与 atmosphere.ts 的 scatteringPhase 一致）
 }
 // 太阳高度角（度）→ 天顶亮度相对自然夜天光之比的对数（经验曲线）
 float twilightLogRatio(float sunAltDeg) {
@@ -399,5 +431,88 @@ void main() {
   float dist = abs(vSide * uExtendPx);
   float cover = clamp(uHalfWidthPx - dist + 0.5, 0.0, 1.0);
   fragColor = vec4(uColor, cover * vAlpha);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 太阳、月亮与行星（HDR）：每个天体一个屏幕对齐的四边形，片元里按圆面坐标着色。
+// 输出预乘 alpha：圆面不透明（遮住背后的星），光晕相加；混合函数 ONE, ONE_MINUS_SRC_ALPHA。
+// ---------------------------------------------------------------------------
+
+/** 每个天体 16 个 float 的实例数据，见 src/render/bodies.ts。 */
+export const BODY_INSTANCE_FLOATS = 16;
+
+export const bodyVertex = `${HEADER}
+layout(location = 0) in vec2 aCenter;   // NDC
+layout(location = 1) in vec2 aHalf;     // 四边形半宽（NDC）
+layout(location = 2) in vec3 aDiscPx;   // 圆面半径 x、y 与光晕范围（设备像素）
+layout(location = 3) in vec3 aSunDir;   // 视图标架（右、上、朝向观测者）中指向太阳的方向
+layout(location = 4) in float aLum;     // 圆面亮度（cd/m²，满相位）
+layout(location = 5) in float aHalo;    // 光晕振幅（cd/m²）
+layout(location = 6) in vec3 aColor;    // 颜色
+layout(location = 7) in float aKind;    // 0 太阳 1 月亮 2 行星
+uniform vec2 uViewport;
+out vec2 vOffset;                       // 相对圆面中心的像素偏移
+flat out vec3 vDiscPx;
+flat out vec3 vSunDir;
+flat out float vLum;
+flat out float vHalo;
+flat out vec3 vColor;
+flat out float vKind;
+void main() {
+  vec2 corner = vec2((gl_VertexID & 1) != 0 ? 1.0 : -1.0, (gl_VertexID & 2) != 0 ? 1.0 : -1.0);
+  gl_Position = vec4(aCenter + corner * aHalf, 0.0, 1.0);
+  vOffset = corner * aHalf * uViewport * 0.5;
+  vDiscPx = aDiscPx;
+  vSunDir = aSunDir;
+  vLum = aLum;
+  vHalo = aHalo;
+  vColor = aColor;
+  vKind = aKind;
+}
+`;
+
+export const bodyFragment = `${HEADER}
+in vec2 vOffset;
+flat in vec3 vDiscPx;
+flat in vec3 vSunDir;
+flat in float vLum;
+flat in float vHalo;
+flat in vec3 vColor;
+flat in float vKind;
+out vec4 fragColor;
+
+void main() {
+  vec2 q = vOffset / vDiscPx.xy;
+  float r = length(q);
+  vec3 col = vec3(0.0);
+  float alpha = 0.0;
+  // 圆面（边缘按 0.75 像素抗锯齿）
+  float edge = 0.75 / min(vDiscPx.x, vDiscPx.y);
+  float cov = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, r);
+  if (cov > 0.0) {
+    float mu = sqrt(max(0.0, 1.0 - r * r));
+    float shade;
+    if (vKind < 0.5) {
+      shade = 1.0 - 0.6 * (1.0 - mu); // 太阳：临边昏暗
+    } else {
+      // 兰伯特球：法线 (q.x, q.y, mu)，照亮方向 aSunDir
+      shade = max(0.0, dot(vec3(q, mu), vSunDir)) * (0.85 + 0.15 * mu);
+    }
+    // 亚像素圆面：亮度按圆面覆盖的像素面积比例折算
+    float area = 3.14159265 * vDiscPx.x * vDiscPx.y;
+    float clampCov = min(1.0, area);
+    col += vColor * vLum * shade * clampCov;
+    alpha = cov;
+  }
+  // 光晕：与恒星精灵相同的形式
+  if (vHalo > 0.0) {
+    float rho = length(vOffset) / vDiscPx.z;
+    if (rho < 1.0) {
+      float g = exp(-2.5 * rho) * (1.0 - rho) * (1.0 - rho);
+      col += vColor * vHalo * g;
+    }
+  }
+  fragColor = vec4(col, alpha);
 }
 `;

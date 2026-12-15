@@ -80,6 +80,8 @@ export class ExactStars {
   private dirs = new Float64Array(3 * 4096);
   private mags = new Float32Array(4096);
   private bvs = new Float32Array(4096);
+  /** 真高度角（弧度），点选与信息卡用 */
+  alts = new Float64Array(4096);
   refs: ExactStarRef[] = [];
   count = 0;
   /** 实例数据（EXACT_INSTANCE_FLOATS 个 float 一颗） */
@@ -97,6 +99,7 @@ export class ExactStars {
     centerIcrs: Vec3,
     coneCos: number,
     rvByHip?: ReadonlyMap<number, number>,
+    refract?: ((dir: Vec3) => Vec3) | null,
   ): void {
     let n = 0;
     const ensure = (total: number): void => {
@@ -105,6 +108,9 @@ export class ExactStars {
         const d = new Float64Array(grown);
         d.set(this.dirs);
         this.dirs = d;
+        const a = new Float64Array(grown / 3);
+        a.set(this.alts);
+        this.alts = a;
         const m = new Float32Array(grown);
         m.set(this.mags);
         this.mags = m;
@@ -143,9 +149,19 @@ export class ExactStars {
         }
         const g = starApparentGcrs(astro, years, site.posBary, site.velBary, site.sunBaryPos);
         const m = site.gcrsToHorizon;
-        this.dirs[3 * n] = m[0]! * g[0] + m[1]! * g[1] + m[2]! * g[2];
-        this.dirs[3 * n + 1] = m[3]! * g[0] + m[4]! * g[1] + m[5]! * g[2];
-        this.dirs[3 * n + 2] = m[6]! * g[0] + m[7]! * g[1] + m[8]! * g[2];
+        let hx = m[0]! * g[0] + m[1]! * g[1] + m[2]! * g[2];
+        let hy = m[3]! * g[0] + m[4]! * g[1] + m[5]! * g[2];
+        let hz = m[6]! * g[0] + m[7]! * g[1] + m[8]! * g[2];
+        this.alts[n] = Math.asin(Math.max(-1, Math.min(1, hy)));
+        if (refract) {
+          const r = refract([hx, hy, hz]);
+          hx = r[0];
+          hy = r[1];
+          hz = r[2];
+        }
+        this.dirs[3 * n] = hx;
+        this.dirs[3 * n + 1] = hy;
+        this.dirs[3 * n + 2] = hz;
         this.mags[n] = view.getUint16(o + 14, true) / 100 - 4;
         this.bvs[n] = view.getInt16(o + 16, true) / 100;
         this.refs.push({ tile, index: i });

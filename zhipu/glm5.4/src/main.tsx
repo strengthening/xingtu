@@ -6,11 +6,13 @@ import '@/app.css';
 import { Planetarium, type PlanetariumStatus } from './app/planetarium.ts';
 import { LabelLayer } from './app/label-layer.ts';
 import type { PickedStar } from './render/picking.ts';
+import type { PickedBody } from './render/bodies.ts';
+type Picked = PickedStar | PickedBody;
 import { jdToCalendar } from './astro/time.ts';
 import { formatTyc } from './data/star-format.ts';
 
 const status = signal<PlanetariumStatus | null>(null);
-const picked = signal<PickedStar | null>(null);
+const picked = signal<Picked | null>(null);
 const clock = signal(Date.now() / 86400000 + 2440587.5);
 const error = signal<string | null>(null);
 const ready = signal(false);
@@ -52,6 +54,33 @@ function pad(n: number): string {
 function localString(jdUtc: number): string {
   const d = new Date((jdUtc - 2440587.5) * 86400000);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** 度 → 时分秒（赤经）/度分（赤纬）。 */
+function raString(raDeg: number): string {
+  const h = raDeg / 15;
+  const hh = Math.floor(h);
+  const m = (h - hh) * 60;
+  const mm = Math.floor(m);
+  const ss = (m - mm) * 60;
+  return `${pad(hh)}h ${pad(mm)}m ${pad(Math.floor(ss))}s`;
+}
+
+function decString(decDeg: number): string {
+  const sign = decDeg < 0 ? '−' : '+';
+  const a = Math.abs(decDeg);
+  const d = Math.floor(a);
+  const m = (a - d) * 60;
+  return `${sign}${pad(d)}° ${pad(Math.floor(m))}′`;
+}
+
+/** 恒星标题：中文名 / IAU 专名 / 拜耳名 / 编号；副标题为拜耳名或 IAU 专名。 */
+function starTitle(pick: PickedStar, p: Planetarium | null): { title: string; sub: string } {
+  const id = pick.record.hip ? `HIP ${pick.record.hip}` : (formatTyc(pick.record.tyc) ?? '恒星');
+  const n = pick.record.hip ? p?.starName(pick.record.hip) : null;
+  if (!n) return { title: id, sub: '' };
+  const parts = [n.iau, n.bayer].filter((x): x is string => !!x && x !== n.title);
+  return { title: n.title, sub: parts.join(' · ') };
 }
 
 function fmt(n: number, digits = 0): string {
@@ -187,33 +216,72 @@ function App() {
 
       {pick && (
         <aside class="card">
-          <h2>
-            {pick.record.hip ? `HIP ${pick.record.hip}` : (formatTyc(pick.record.tyc) ?? '恒星')}
-          </h2>
-          <dl>
-            <dt>星等</dt>
-            <dd>{fmt(pick.record.mag, 2)}</dd>
-            <dt>B−V</dt>
-            <dd>{fmt(pick.record.bv, 2)}</dd>
-            <dt>赤经</dt>
-            <dd>{fmt(pick.record.ra, 5)}°</dd>
-            <dt>赤纬</dt>
-            <dd>{fmt(pick.record.dec, 5)}°</dd>
-            <dt>方位</dt>
-            <dd>{fmt((pick.az * 180) / Math.PI, 2)}°</dd>
-            <dt>高度</dt>
-            <dd>{fmt((pick.alt * 180) / Math.PI, 2)}°</dd>
-            <dt>自行</dt>
-            <dd>
-              {fmt(pick.record.pmRa, 0)} / {fmt(pick.record.pmDec, 0)} mas/年
-            </dd>
-            {pick.record.plx > 0 && (
-              <>
-                <dt>视差</dt>
-                <dd>{fmt(pick.record.plx, 1)} mas</dd>
-              </>
-            )}
-          </dl>
+          {pick.kind === 'body' ? (
+            <>
+              <h2>
+                {pick.nameZh} <small>{pick.nameEn}</small>
+              </h2>
+              <dl>
+                <dt>视星等</dt>
+                <dd>{fmt(pick.magnitude, 2)}</dd>
+                <dt>角直径</dt>
+                <dd>{fmt(pick.angularRadiusDeg * 60, pick.angularRadiusDeg * 60 < 1 ? 2 : 1)}′</dd>
+                {pick.id !== 'sun' && (
+                  <>
+                    <dt>照亮比例</dt>
+                    <dd>{fmt(pick.illuminatedFraction * 100, 1)}%</dd>
+                    <dt>距离</dt>
+                    <dd>
+                      {pick.id === 'moon'
+                        ? `${fmt(pick.distAu * 149597870.7, 0)} km`
+                        : `${fmt(pick.distAu, 3)} AU`}
+                    </dd>
+                  </>
+                )}
+                <dt>赤经</dt>
+                <dd>{raString(pick.raDeg)}</dd>
+                <dt>赤纬</dt>
+                <dd>{decString(pick.decDeg)}</dd>
+                <dt>方位</dt>
+                <dd>{fmt(pick.azDeg, 2)}°</dd>
+                <dt>高度</dt>
+                <dd>{fmt(pick.altDeg, 2)}°</dd>
+              </dl>
+            </>
+          ) : (
+            <>
+              <h2>
+                {starTitle(pick, planetariumRef.current).title}{' '}
+                {starTitle(pick, planetariumRef.current).sub && (
+                  <small>{starTitle(pick, planetariumRef.current).sub}</small>
+                )}
+              </h2>
+              <dl>
+                <dt>星等</dt>
+                <dd>{fmt(pick.record.mag, 2)}</dd>
+                <dt>B−V</dt>
+                <dd>{fmt(pick.record.bv, 2)}</dd>
+                <dt>赤经</dt>
+                <dd>{raString(pick.record.ra)}</dd>
+                <dt>赤纬</dt>
+                <dd>{decString(pick.record.dec)}</dd>
+                <dt>方位</dt>
+                <dd>{fmt((pick.az * 180) / Math.PI, 2)}°</dd>
+                <dt>高度</dt>
+                <dd>{fmt((pick.alt * 180) / Math.PI, 2)}°</dd>
+                <dt>自行</dt>
+                <dd>
+                  {fmt(pick.record.pmRa, 0)} / {fmt(pick.record.pmDec, 0)} mas/年
+                </dd>
+                {pick.record.plx > 0 && (
+                  <>
+                    <dt>视差</dt>
+                    <dd>{fmt(pick.record.plx, 1)} mas</dd>
+                  </>
+                )}
+              </dl>
+            </>
+          )}
           <button class="close" onClick={() => (picked.value = null)}>
             关闭
           </button>

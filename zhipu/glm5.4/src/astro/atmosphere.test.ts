@@ -9,6 +9,8 @@ import {
   refraction,
   refractedAltitude,
   refractedDirection,
+  scatteringPhase,
+  SCATTERING_PHASE_MAX,
   skyBrightness,
   trueAltitude,
 } from './atmosphere.ts';
@@ -162,5 +164,22 @@ describe('refractedDirection', () => {
         0,
       ])[1],
     ).toBeCloseTo(Math.sin(-3.1 * (Math.PI / 180)), 12);
+  });
+});
+
+describe('scatteringPhase', () => {
+  it('90° 处归一化为 1，朝向月亮方向封顶，0–75° 随角距单调递减', () => {
+    const d = Math.PI / 180;
+    expect(scatteringPhase(90 * d)).toBeCloseTo(1, 12);
+    expect(scatteringPhase(0)).toBe(SCATTERING_PHASE_MAX);
+    // 0–75° 单调递减（最小值在 77° 附近，之后有后向散射回升）
+    let prev = Infinity;
+    for (let rho = 0; rho <= 75; rho += 2) {
+      const v = scatteringPhase(rho * d);
+      expect(v).toBeLessThanOrEqual(prev + 1e-12);
+      prev = v;
+    }
+    expect(scatteringPhase(10 * d)).toBe(SCATTERING_PHASE_MAX);
+    expect(scatteringPhase(45 * d)).toBeGreaterThan(1);
   });
 });

@@ -16,6 +16,9 @@ import {
 } from './gl-util.ts';
 import type { ViewBasis } from './projection.ts';
 import {
+  BODY_INSTANCE_FLOATS,
+  bodyFragment,
+  bodyVertex,
   groundFragment,
   lineFragment,
   lineVertex,
@@ -43,6 +46,8 @@ export interface RenderFrame {
   magLimit: number;
   /** 大气消光系数（星等/大气质量），0 = 关闭 */
   extinction: number;
+  /** 大气折射缩放（0 = 关闭） */
+  refraction: number;
   /** GPU 路径要画的块（含亮星文件） */
   tiles: readonly StarTile[];
   /** CPU 精确路径的结果；非空时不画 tiles */
@@ -59,6 +64,9 @@ export interface RenderFrame {
   ground: GroundPass | null;
   /** 地面之上绘制的线（地平线） */
   overLines: LinePass | null;
+  /** 太阳、月亮与行星的实例数据（HDR，画在恒星之后）；null = 不画 */
+  bodies: Float32Array | null;
+  bodyCount: number;
 }
 
 /** 天空背景参数；方向均为地平系真位置。 */
@@ -104,6 +112,7 @@ interface Programs {
   sky: Program;
   ground: Program;
   line: Program;
+  body: Program;
 }
 
 export class Renderer {
@@ -121,6 +130,8 @@ export class Renderer {
   private toneVao: WebGLVertexArrayObject | null = null;
   private lineVao: WebGLVertexArrayObject | null = null;
   private lineBuffer: WebGLBuffer | null = null;
+  private bodyVao: WebGLVertexArrayObject | null = null;
+  private bodyBuffer: WebGLBuffer | null = null;
   private target: { fbo: WebGLFramebuffer; tex: WebGLTexture } | null = null;
   /** B−V 查色表（RGBA8），CPU 精确路径也用它取色 */
   readonly lut: Uint8Array;
@@ -166,6 +177,7 @@ export class Renderer {
       sky: prog(FULLSCREEN_VERTEX, skyFragment, '天空背景'),
       ground: prog(FULLSCREEN_VERTEX, groundFragment, '地面'),
       line: prog(lineVertex, lineFragment, '线段'),
+      body: prog(bodyVertex, bodyFragment, '太阳月亮行星'),
     };
     this.lutTex = createLutTexture(gl, this.lut);
     this.exactBuffer = gl.createBuffer();
@@ -173,6 +185,8 @@ export class Renderer {
     this.toneVao = gl.createVertexArray();
     this.lineBuffer = gl.createBuffer();
     this.lineVao = this.setupLineVao();
+    this.bodyBuffer = gl.createBuffer();
+    this.bodyVao = this.setupBodyVao();
     this.target = null;
     if (this.width > 1 || this.height > 1) this.resize(this.width, this.height);
   }
@@ -214,6 +228,34 @@ export class Renderer {
     gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 20);
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 24);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    return vao;
+  }
+
+  private setupBodyVao(): WebGLVertexArrayObject | null {
+    const gl = this.gl;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.bodyBuffer);
+    const stride = BODY_INSTANCE_FLOATS * 4;
+    // 0 中心 vec2 · 1 半宽 vec2 · 2 圆面/光晕 vec3 · 3 照亮方向 vec3 · 4 亮度 · 5 光晕 · 6 颜色 vec3 · 7 类别
+    const layout: Array<[number, number]> = [
+      [2, 0],
+      [2, 8],
+      [3, 16],
+      [3, 28],
+      [1, 40],
+      [1, 44],
+      [3, 48],
+      [1, 60],
+    ];
+    for (let i = 0; i < layout.length; i++) {
+      const [size, offset] = layout[i]!;
+      gl.vertexAttribDivisor(i, 1);
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, size, gl.FLOAT, false, stride, offset);
+    }
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     return vao;
@@ -300,6 +342,18 @@ export class Renderer {
     return this.tileGpu.size;
   }
 
+  /** 恒星强度（L_night 单位）→ HDR 缓冲亮度的系数（无 HDR 时含曝光）；控制器组装天体实例时用。 */
+  intensityScaleFor(skyLuminance: number): number {
+    return (
+      starLuminanceScale(skyLuminance) * (this.hdr ? 1 : exposureForSkyLuminance(skyLuminance))
+    );
+  }
+
+  /** 色调映射用的曝光。 */
+  exposureFor(skyLuminance: number): number {
+    return exposureForSkyLuminance(skyLuminance);
+  }
+
   render(f: RenderFrame): void {
     const gl = this.gl;
     const p = this.progs;
@@ -362,6 +416,7 @@ export class Renderer {
       gl.uniform1f(u.uDpr!, this.dpr);
       gl.uniform1f(u.uMagLimit!, f.magLimit);
       gl.uniform1f(u.uExtinction!, f.extinction);
+      gl.uniform1f(u.uRefraction!, f.refraction);
       gl.uniform1f(u.uIntensityScale!, intensityScale);
       gl.uniform1i(u.uColorLut!, 0);
       for (const tile of f.tiles) {
@@ -372,6 +427,21 @@ export class Renderer {
         gl.bindVertexArray(g.vao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       }
+      gl.bindVertexArray(null);
+    }
+    // 太阳、月亮与行星：预乘 alpha 混合，圆面遮住背后的星
+    if (f.bodies && f.bodyCount > 0) {
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(p.body.program);
+      gl.uniform2f(p.body.u.uViewport!, this.width, this.height);
+      gl.bindVertexArray(this.bodyVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.bodyBuffer);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        f.bodies.subarray(0, f.bodyCount * BODY_INSTANCE_FLOATS),
+        gl.STREAM_DRAW,
+      );
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, f.bodyCount);
       gl.bindVertexArray(null);
     }
     gl.disable(gl.BLEND);
@@ -470,6 +540,8 @@ export class Renderer {
     if (this.toneVao) gl.deleteVertexArray(this.toneVao);
     if (this.lineBuffer) gl.deleteBuffer(this.lineBuffer);
     if (this.lineVao) gl.deleteVertexArray(this.lineVao);
+    if (this.bodyBuffer) gl.deleteBuffer(this.bodyBuffer);
+    if (this.bodyVao) gl.deleteVertexArray(this.bodyVao);
     this.progs = null;
   }
 }

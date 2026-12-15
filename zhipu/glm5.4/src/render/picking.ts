@@ -11,6 +11,7 @@ import { readRecordAstro, recordOf, type ExactStarRef } from './exact-stars.ts';
 import { horizonToIcrsApprox } from './star-frame.ts';
 
 export interface PickedStar {
+  kind: 'star';
   record: StarRecord;
   ref: ExactStarRef;
   /** 地平系方向 */
@@ -32,7 +33,7 @@ const astro: StarAstro = {
   epoch: 2000,
 };
 
-/** 粗筛余量：光行差、视差与偏转合计不超过 30″，再留一点 */
+/** 粗筛余量：光行差、视差与偏转合计不超过 30″，再留一点；折射开启时还要加上点选高度角处的折射量 */
 const MARGIN_RAD = 60 / 206264.80624709636;
 
 /**
@@ -46,6 +47,7 @@ export function pickStar(
   magLimit: number,
   site: SiteState,
   rvByHip?: ReadonlyMap<number, number>,
+  refract?: ((dir: Vec3) => Vec3) | null,
 ): PickedStar | null {
   const approx = horizonToIcrsApprox(site, dir);
   const minCos = Math.cos(radius + MARGIN_RAD);
@@ -82,13 +84,16 @@ export function pickStar(
         m[3]! * g[0] + m[4]! * g[1] + m[5]! * g[2],
         m[6]! * g[0] + m[7]! * g[1] + m[8]! * g[2],
       ];
-      const dd = h[0] * dir[0] + h[1] * dir[1] + h[2] * dir[2];
+      // 与屏幕方向比较的是折射后的视位置；高度角按真位置报告
+      const v = refract ? refract(h) : h;
+      const dd = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
       if (dd > bestDot) {
         bestDot = dd;
         best = {
+          kind: 'star',
           record: recordOf({ tile, index: i }),
           ref: { tile, index: i },
-          dir: h,
+          dir: v,
           separation: Math.acos(Math.min(1, dd)),
           alt: Math.asin(Math.max(-1, Math.min(1, h[1]))),
           az: anp(Math.atan2(h[2], h[0])),

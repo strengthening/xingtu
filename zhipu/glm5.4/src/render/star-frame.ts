@@ -14,6 +14,7 @@ import {
 } from '@/astro/vector.ts';
 import { type StarRecord } from '@/data/star-format.ts';
 import { C_AU_PER_DAY, MAS_PER_RAD, SUN_LIGHT_DEFLECTION_AU } from '@/astro/constants.ts';
+
 import type { SiteState } from '@/astro/observer.ts';
 
 export interface StarFrame {
@@ -152,4 +153,31 @@ export function horizonToIcrsApprox(site: SiteState, dir: Vec3): Vec3 {
 /** 星表记录（历元位置）的 ICRS 单位向量。 */
 export function recordDir(rec: StarRecord): Vec3 {
   return dirFromRaDec((rec.ra * Math.PI) / 180, (rec.dec * Math.PI) / 180);
+}
+
+const DEG = Math.PI / 180;
+
+/** starVertexGpu 里 refractDir 的 JS 镜像：可逐操作舍入到 float32，用于精度测试。 */
+export function gpuRefractDir(h: Vec3, scale: number, round: (x: number) => number): Vec3 {
+  const bennett = (hApp: number): number => {
+    const d = round((hApp * 180) / Math.PI);
+    return round(
+      (1.02 / round(Math.tan(round((d + round(10.3 / (d + 5.11))) * DEG))) / 60) * DEG * scale,
+    );
+  };
+  const alt = round(Math.asin(Math.max(-1, Math.min(1, h[1]))));
+  const az = Math.atan2(h[2], h[0]);
+  const ha = Math.max(alt, -DEG);
+  let r = bennett(ha);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  r = bennett(ha + r);
+  if (alt < -DEG) r = round(r * Math.max(0, 1 - (-DEG - alt) / (2 * DEG)));
+  const hApp = alt + r;
+  return [
+    round(Math.cos(hApp) * Math.cos(az)),
+    round(Math.sin(hApp)),
+    round(Math.cos(hApp) * Math.sin(az)),
+  ];
 }
