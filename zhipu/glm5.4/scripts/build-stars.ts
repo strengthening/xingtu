@@ -16,11 +16,13 @@
 //   2. HIP 星用 Hipparcos-2 的天测参数（历元 J1991.25，含视差），其余用 Tycho-2（历元 J2000.0）。
 //   3. V 与 B−V：Tycho-2 的 BT/VT 换算（V = VT − 0.090(BT−VT)，B−V = 0.850(BT−VT)）；
 //      V < 6.5 的星改用 BSC-5 的 Johnson 值（Tycho 测光在亮端饱和）。
-//   4. 分块：V ≤ 8 的亮星放进 bright.bin（启动时整载）；其余按 HEALPix（嵌套，order 5）分块，
+//   4. 分块：V ≤ 8 的亮星放进 bright.bin（启动时整载）；其余按 HEALPix（嵌套）分两级：
+//        o5（12288 块，约 1.8°）  全部暗星，视场角 ≤ 30° 时按需加载
+//        o2（192 块，约 15°）    8 < V ≤ 9.5 的星，广视场用（否则广视场要请求数千块）
 //      块内按亮度排序并记录各星等档的累计数，前端按视场角决定加载哪些块、画到第几颗。
 //
 // 记录与文件头格式见 src/data/star-format.ts。
-// 输出 data/build/web/stars/：bright.bin、tiles/o5/{ipix}.bin、manifest.json。全部可离线重现。
+// 输出 data/build/web/stars/：bright.bin、tiles/o2/、tiles/o5/、manifest.json。全部可离线重现。
 
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import {
@@ -51,9 +53,47 @@ import {
 import { DATA_SOURCES } from './lib/sources.ts';
 
 const OUT_DIR = `${WEB_DATA_DIR}/stars`;
-/** 块的 HEALPix 阶：12·4^5 = 12288 块，每块约 3.4 平方度。 */
+/** 细块 的 HEALPix 阶：12·4^5 = 12288 块，每块约 3.4 平方度。 */
 const ORDER = 5;
+/** 粗块（广视场用）的 HEALPix 阶：12·4^2 = 192 块，每块约 215 平方度。 */
+const COARSE_ORDER = 2;
+/** 粗块收录的星等上限（V）。 */
+const COARSE_MAG_MAX = 9.5;
+/** 细块排序键的偏移：亮星 < 65536，细块 ≥ 65536·1000。 */
+const FINE_KEY_BASE = 65536 * 1000;
 const DEG = Math.PI / 180;
+
+interface StarLevelManifest {
+  order: number;
+  magMin: number;
+  magMax: number | null;
+  counts: { stars: number; tiles: number; maxStarsInTile: number };
+  bytes: number;
+  tiles: Array<{ ipix: number; count: number; bytes: number }>;
+}
+
+interface StarManifest {
+  format: string;
+  generated: string;
+  recordSize: number;
+  headerSize: number;
+  healpixScheme: string;
+  brightLimit: number;
+  magBins: Array<number | null>;
+  counts: {
+    total: number;
+    bright: number;
+    inTiles: number;
+    tiles: number;
+    maxStarsInTile: number;
+    byMag: Record<string, number>;
+  };
+  bytes: { bright: number; tiles: number; total: number };
+  sources: typeof DATA_SOURCES;
+  filters: Record<string, number | boolean>;
+  provenance: Record<string, number>;
+  levels: StarLevelManifest[];
+}
 
 interface HipEntry {
   /** 弧度，历元 J1991.25 */
@@ -175,13 +215,15 @@ const magRank = (v: number): number => Math.max(0, Math.min(65535, Math.round((v
 /** 排序键：亮星按星等排在最前（键 < 65536），其后按（块号，星等）。 */
 function sortKey(rec: StarRecord): number {
   if (rec.mag <= STAR_BRIGHT_LIMIT) return magRank(rec.mag);
-  return (raDecToPixIndex(ORDER, rec.ra * DEG, rec.dec * DEG) + 1) * 65536 + magRank(rec.mag);
+  return (
+    FINE_KEY_BASE + raDecToPixIndex(ORDER, rec.ra * DEG, rec.dec * DEG) * 65536 + magRank(rec.mag)
+  );
 }
 
 async function main(): Promise<void> {
   const started = Date.now();
   rmSync(OUT_DIR, { recursive: true, force: true });
-  mkdirSync(`${OUT_DIR}/tiles/o${ORDER}`, { recursive: true });
+  mkdirSync(OUT_DIR, { recursive: true });
   mkdirSync(BUILD_DIR, { recursive: true });
 
   const hip = await readCatalog<number, HipEntry>(`${RAW_DIR}/hipparcos/hip2.dat.gz`, (line) => {
@@ -414,28 +456,63 @@ async function main(): Promise<void> {
   };
 
   const bright: number[] = [];
-  const byTile = new Map<number, number[]>();
+  const coarseTiles = new Map<number, number[]>();
+  const fineTiles = new Map<number, number[]>();
   for (const i of order) {
     const key = store.key(i);
     if (key < 65536) {
       bright.push(i);
       continue;
     }
-    const ipix = Math.floor(key / 65536) - 1;
-    const list = byTile.get(ipix);
+    const ipix = Math.floor((key - FINE_KEY_BASE) / 65536);
+    const list = fineTiles.get(ipix);
     if (list) list.push(i);
-    else byTile.set(ipix, [i]);
+    else fineTiles.set(ipix, [i]);
+    // 粗块在 BSC-5 星等覆盖之后生成：收细块中 V ≤ 9.5 的星（与细块记录完全相同）
+    const rec = store.get(i);
+    if (rec.mag <= COARSE_MAG_MAX) {
+      const coarsePix = raDecToPixIndex(COARSE_ORDER, rec.ra * DEG, rec.dec * DEG);
+      const cl = coarseTiles.get(coarsePix);
+      if (cl) cl.push(i);
+      else coarseTiles.set(coarsePix, [i]);
+    }
   }
+  // 粗块按星等升序（前端按累计数取前 K 条）
+  for (const list of coarseTiles.values())
+    list.sort((a, b) => store.get(a).mag - store.get(b).mag || a - b);
   const brightBytes = writeFile(`${OUT_DIR}/bright.bin`, STAR_BRIGHT_PIXEL, 0, bright);
-  const tiles: Array<{ ipix: number; count: number; bytes: number }> = [];
-  let tileBytes = 0;
-  let maxTile = 0;
-  for (const [ipix, list] of [...byTile].sort((a, b) => a[0] - b[0])) {
-    const bytes = writeFile(`${OUT_DIR}/tiles/o${ORDER}/${ipix}.bin`, ipix, ORDER, list);
-    tiles.push({ ipix, count: list.length, bytes });
-    tileBytes += bytes;
-    maxTile = Math.max(maxTile, list.length);
-  }
+  const writeLevel = (
+    pixOrder: number,
+    magMax: number | null,
+    byTile: Map<number, number[]>,
+  ): StarLevelManifest => {
+    mkdirSync(`${OUT_DIR}/tiles/o${pixOrder}`, { recursive: true });
+    const tiles: Array<{ ipix: number; count: number; bytes: number }> = [];
+    let bytes = 0;
+    let maxTile = 0;
+    for (const [ipix, list] of [...byTile].sort((a, b) => a[0] - b[0])) {
+      const n = writeFile(`${OUT_DIR}/tiles/o${pixOrder}/${ipix}.bin`, ipix, pixOrder, list);
+      tiles.push({ ipix, count: list.length, bytes: n });
+      bytes += n;
+      maxTile = Math.max(maxTile, list.length);
+    }
+    return {
+      order: pixOrder,
+      magMin: STAR_BRIGHT_LIMIT,
+      magMax,
+      counts: {
+        stars: tiles.reduce((s, t) => s + t.count, 0),
+        tiles: tiles.length,
+        maxStarsInTile: maxTile,
+      },
+      bytes,
+      tiles,
+    };
+  };
+  const coarse = writeLevel(COARSE_ORDER, COARSE_MAG_MAX, coarseTiles);
+  const fine = writeLevel(ORDER, null, fineTiles);
+  const tileBytes = coarse.bytes + fine.bytes;
+  const maxTile = fine.counts.maxStarsInTile;
 
   const magLimits = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, Infinity];
   const byMag: Record<string, number> = {};
@@ -444,20 +521,20 @@ async function main(): Promise<void> {
     byMag[label] = 0;
     for (let i = 0; i < store.count; i++) if (store.get(i).mag <= limit) byMag[label]!++;
   }
-  const manifest = {
-    format: 'xingtu-stars/1',
+  const totalStars = store.count;
+  const manifest: StarManifest = {
+    format: 'xingtu-stars/2',
     generated: new Date().toISOString(),
     recordSize: STAR_RECORD_SIZE,
     headerSize: STAR_HEADER_SIZE,
-    healpixOrder: ORDER,
     healpixScheme: 'nest',
     brightLimit: STAR_BRIGHT_LIMIT,
     magBins: STAR_MAG_BINS.map((m) => (Number.isFinite(m) ? m : null)),
     counts: {
-      total: store.count,
+      total: totalStars,
       bright: bright.length,
-      inTiles: store.count - bright.length,
-      tiles: tiles.length,
+      inTiles: totalStars - bright.length,
+      tiles: coarse.counts.tiles + fine.counts.tiles,
       maxStarsInTile: maxTile,
       byMag,
     },
@@ -479,13 +556,14 @@ async function main(): Promise<void> {
       bscMagnitudes: stats.bscOverridden,
       estimatedColors: stats.bvEstimated,
     },
-    tiles,
+    levels: [coarse, fine],
   };
   writeFileSync(`${OUT_DIR}/manifest.json`, JSON.stringify(manifest));
 
   console.log(
-    `写出 ${formatInt(store.count)} 颗星：亮星（V ≤ ${STAR_BRIGHT_LIMIT}）${formatInt(bright.length)} 颗 / ${formatBytes(brightBytes)}；` +
-      `其余 ${formatInt(store.count - bright.length)} 颗分 ${formatInt(tiles.length)} 块 / ${formatBytes(tileBytes)}（单块最多 ${formatInt(maxTile)} 颗）`,
+    `写出 ${formatInt(totalStars)} 颗星：亮星（V ≤ ${STAR_BRIGHT_LIMIT}）${formatInt(bright.length)} 颗 / ${formatBytes(brightBytes)}；` +
+      `粗块 o${COARSE_ORDER}（V ≤ ${COARSE_MAG_MAX}）${formatInt(coarse.counts.stars)} 颗 / ${formatInt(coarse.counts.tiles)} 块 / ${formatBytes(coarse.bytes)}；` +
+      `细块 o${ORDER} ${formatInt(fine.counts.stars)} 颗 / ${formatInt(fine.counts.tiles)} 块 / ${formatBytes(fine.bytes)}（单块最多 ${formatInt(maxTile)} 颗）`,
   );
   console.log(
     `  按星等：${Object.entries(byMag)

@@ -17,7 +17,8 @@ import {
   decodeStarRecord,
   encodeStarRecord,
 } from '../src/data/star-format.ts';
-import { raDecToPixIndex } from '../src/astro/healpix.ts';
+import { queryCone, raDecToPixIndex } from '../src/astro/healpix.ts';
+import { dirFromRaDec } from '../src/astro/vector.ts';
 import { RAW_DIR, WEB_DATA_DIR, formatBytes, formatInt } from './lib/paths.ts';
 
 const DEG = Math.PI / 180;
@@ -32,8 +33,17 @@ function check(ok: boolean, message: string): void {
   }
 }
 
+interface StarLevelManifest {
+  order: number;
+  magMin: number;
+  magMax: number | null;
+  counts: { stars: number; tiles: number; maxStarsInTile: number };
+  bytes: number;
+  tiles: Array<{ ipix: number; count: number; bytes: number }>;
+}
+
 interface StarManifest {
-  healpixOrder: number;
+  format: string;
   brightLimit: number;
   counts: {
     total: number;
@@ -43,7 +53,7 @@ interface StarManifest {
     byMag: Record<string, number>;
   };
   bytes: { bright: number; tiles: number };
-  tiles: Array<{ ipix: number; count: number; bytes: number }>;
+  levels: StarLevelManifest[];
 }
 
 interface SkyManifest {
@@ -77,7 +87,13 @@ function verifyStars(): { hips: Set<number>; total: number } {
     return { hips: new Set(), total: 0 };
   }
   const manifest = JSON.parse(readFileSync(`${dir}/manifest.json`, 'utf8')) as StarManifest;
-  const order = manifest.healpixOrder;
+  const fine = manifest.levels.find((l) => l.magMax === null);
+  check(
+    manifest.format === 'xingtu-stars/2' && fine !== undefined && manifest.levels.length === 2,
+    `清单格式 ${manifest.format} 不是 xingtu-stars/2，或块层级不是两级`,
+  );
+  if (!fine) return { hips: new Set(), total: 0 };
+  const order = fine.order;
   const hips = new Set<number>();
   const tycs = new Set<number>();
   let tileBytes = 0;
@@ -85,12 +101,21 @@ function verifyStars(): { hips: Set<number>; total: number } {
   let minTile = Infinity;
   const histogram = new Array<number>(STAR_MAG_BIN_COUNT + 14).fill(0);
 
-  const inspect = (file: string, expectPix: number | null): number => {
+  const inspect = (
+    file: string,
+    expectPix: number | null,
+    expectOrder: number,
+    magMax: number,
+  ): number => {
     const buf = readFileSync(file);
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     const h = decodeStarHeader(view);
-    if (expectPix !== null) check(h.order === order, `${file}：阶 ${h.order} ≠ ${order}`);
+    check(h.order === expectOrder, `${file}：阶 ${h.order} ≠ 清单的 ${expectOrder}`);
     if (expectPix !== null) check(h.ipix === expectPix, `${file}：像素号 ${h.ipix} 与文件名不符`);
+    check(
+      h.cumulative.every((c) => c <= h.count),
+      `${file}：星等档累计数超过记录数`,
+    );
     check(
       buf.length === STAR_HEADER_SIZE + h.count * STAR_RECORD_SIZE,
       `${file}：文件长度与记录数不符`,
@@ -104,14 +129,20 @@ function verifyStars(): { hips: Set<number>; total: number } {
       prevMag = rec.mag;
       for (let k = 0; k < STAR_MAG_BIN_COUNT; k++)
         if (rec.mag <= STAR_MAG_BINS[k]!) recomputed[k]!++;
+      // 粗块（广视场）是细块中亮星的副本：位置、星等都要与细块一致
+      const copy = expectPix !== null && h.order !== fine.order;
       if (expectPix !== null) {
         check(
-          raDecToPixIndex(order, rec.ra * DEG, rec.dec * DEG) === expectPix,
+          raDecToPixIndex(h.order, rec.ra * DEG, rec.dec * DEG) === expectPix,
           `${file}：第 ${i} 条记录的位置不在本块内`,
         );
         check(
           rec.mag > STAR_BRIGHT_LIMIT - 0.01,
           `${file}：第 ${i} 条记录 V = ${rec.mag} 不应出现在块文件中`,
+        );
+        check(
+          rec.mag <= magMax + 0.01,
+          `${file}：第 ${i} 条记录 V = ${rec.mag} 超过本层星等上限 ${magMax}`,
         );
       } else {
         check(
@@ -123,11 +154,13 @@ function verifyStars(): { hips: Set<number>; total: number } {
         rec.ra >= 0 && rec.ra < 360 && Math.abs(rec.dec) <= 90,
         `${file}：第 ${i} 条记录坐标越界`,
       );
-      if (rec.tyc !== 0) {
-        check(!tycs.has(rec.tyc), `${file}：TYC ${rec.tyc} 重复出现`);
-        tycs.add(rec.tyc);
+      if (!copy) {
+        if (rec.tyc !== 0) {
+          check(!tycs.has(rec.tyc), `${file}：TYC ${rec.tyc} 重复出现`);
+          tycs.add(rec.tyc);
+        }
+        if (rec.hip !== 0) hips.add(rec.hip);
       }
-      if (rec.hip !== 0) hips.add(rec.hip);
       // 量化往返：位置误差应远小于 0.01″
       const back = new DataView(new ArrayBuffer(STAR_RECORD_SIZE));
       encodeStarRecord(back, 0, rec);
@@ -138,7 +171,7 @@ function verifyStars(): { hips: Set<number>; total: number } {
       );
       const m = rec.mag;
       const bin = m < 4 ? 0 : m < 16 ? Math.floor(m) - 3 : 13;
-      histogram[bin]!++;
+      if (!copy) histogram[bin]!++;
     }
     check(sorted, `${file}：记录未按星等排序`);
     check(
@@ -148,24 +181,100 @@ function verifyStars(): { hips: Set<number>; total: number } {
     return h.count;
   };
 
-  const brightCount = inspect(`${dir}/bright.bin`, null);
-  for (const t of manifest.tiles) {
-    const n = inspect(`${dir}/tiles/o${order}/${t.ipix}.bin`, t.ipix);
-    check(n === t.count, `块 ${t.ipix}：记录数 ${n} ≠ 清单 ${t.count}`);
-    tileBytes += t.bytes;
-    maxTile = Math.max(maxTile, n);
-    minTile = Math.min(minTile, n);
+  const brightCount = inspect(`${dir}/bright.bin`, null, 0, Infinity);
+  for (const level of manifest.levels) {
+    const listed = new Set(level.tiles.map((t) => t.ipix));
+    check(listed.size === level.counts.tiles, `o${level.order}：清单块号重复`);
+    check(
+      level.tiles.length === 12 * 4 ** level.order,
+      `o${level.order}：块数 ${level.tiles.length} ≠ ${12 * 4 ** level.order}`,
+    );
+    let levelStars = 0;
+    for (const t of level.tiles) {
+      const n = inspect(
+        `${dir}/tiles/o${level.order}/${t.ipix}.bin`,
+        t.ipix,
+        level.order,
+        level.magMax ?? Infinity,
+      );
+      check(n === t.count, `o${level.order} 块 ${t.ipix}：记录数 ${n} ≠ 清单 ${t.count}`);
+      check(
+        existsSync(`${dir}/tiles/o${level.order}/${t.ipix}.bin`),
+        `o${level.order} 块 ${t.ipix} 的文件不存在`,
+      );
+      tileBytes += t.bytes;
+      levelStars += n;
+      if (level === fine) {
+        maxTile = Math.max(maxTile, n);
+        minTile = Math.min(minTile, n);
+      }
+    }
+    check(
+      levelStars === level.counts.stars,
+      `o${level.order}：星数 ${levelStars} ≠ 清单 ${level.counts.stars}`,
+    );
   }
-  const total = brightCount + manifest.tiles.reduce((s, t) => s + t.count, 0);
+  const total = brightCount + fine.counts.stars;
   check(total === manifest.counts.total, `总星数 ${total} ≠ 清单 ${manifest.counts.total}`);
   check(
     brightCount === manifest.counts.bright,
     `亮星数 ${brightCount} ≠ 清单 ${manifest.counts.bright}`,
   );
-  check(manifest.tiles.length === manifest.counts.tiles, '块数与清单不符');
+  check(
+    manifest.levels.reduce((s, l) => s + l.counts.tiles, 0) === manifest.counts.tiles,
+    '块数与清单不符',
+  );
   check(total > 1_000_000, `星表只有 ${total} 颗，未达到 100 万颗的要求`);
+  // 粗块中的每条记录都应在细块里有一条完全相同的记录（同一颗星的副本）
+  const coarse = manifest.levels.find((l) => l !== fine);
+  if (coarse) {
+    const fineByPix = new Map<number, StarRecord[]>();
+    for (const t of fine.tiles) {
+      const buf = readFileSync(`${dir}/tiles/o${fine.order}/${t.ipix}.bin`);
+      const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      const h = decodeStarHeader(view);
+      const list: StarRecord[] = [];
+      for (let i = 0; i < h.count; i++)
+        list.push(decodeStarRecord(view, STAR_HEADER_SIZE + i * STAR_RECORD_SIZE));
+      fineByPix.set(t.ipix, list);
+    }
+    let copies = 0;
+    for (const t of coarse.tiles) {
+      const buf = readFileSync(`${dir}/tiles/o${coarse.order}/${t.ipix}.bin`);
+      const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      const h = decodeStarHeader(view);
+      for (let i = 0; i < h.count; i++) {
+        const rec = decodeStarRecord(view, STAR_HEADER_SIZE + i * STAR_RECORD_SIZE);
+        const list = fineByPix.get(raDecToPixIndex(fine.order, rec.ra * DEG, rec.dec * DEG));
+        check(
+          list !== undefined &&
+            list.some(
+              (f) =>
+                f.tyc === rec.tyc &&
+                f.hip === rec.hip &&
+                f.mag === rec.mag &&
+                f.ra === rec.ra &&
+                f.dec === rec.dec,
+            ),
+          `o${coarse.order} 块 ${t.ipix}：第 ${i} 条记录在细块中没有相同的副本`,
+        );
+        copies++;
+      }
+    }
+    check(
+      copies === coarse.counts.stars,
+      `o${coarse.order}：核对 ${copies} 条 ≠ 清单 ${coarse.counts.stars}`,
+    );
+  }
   console.log(
-    `  ${formatInt(total)} 颗星：亮星 ${formatInt(brightCount)}，分块 ${formatInt(manifest.tiles.length)} 块（每块 ${minTile}–${maxTile} 颗），共 ${formatBytes(manifest.bytes.bright + tileBytes)}`,
+    `  ${formatInt(total)} 颗星：亮星 ${formatInt(brightCount)}，` +
+      manifest.levels
+        .map(
+          (l) =>
+            `o${l.order} ${formatInt(l.counts.tiles)} 块 / ${formatInt(l.counts.stars)} 颗 / ${formatBytes(l.bytes)}`,
+        )
+        .join('，') +
+      `（细块每块 ${minTile}–${maxTile} 颗），共 ${formatBytes(manifest.bytes.bright + tileBytes)}`,
   );
   const labels = [
     '<4',
@@ -212,7 +321,7 @@ function verifyStars(): { hips: Set<number>; total: number } {
     ['巴纳德星 Barnard', 87937, 9.51, 269.45198, 4.69349],
   ];
   for (const [label, hip, mag, ra, dec] of known) {
-    const r = byHip.get(hip) ?? findHipInTiles(dir, order, manifest.tiles, hip);
+    const r = byHip.get(hip) ?? findHipInTiles(dir, order, hip, ra, dec);
     check(r !== undefined, `${label}（HIP ${hip}）不在星表中`);
     if (!r) continue;
     // 历元 1991.25 的记录用自行外推到 J2000 再比较
@@ -232,11 +341,18 @@ function verifyStars(): { hips: Set<number>; total: number } {
 function findHipInTiles(
   dir: string,
   order: number,
-  tiles: Array<{ ipix: number }>,
   hip: number,
+  ra: number,
+  dec: number,
 ): ReturnType<typeof decodeStarRecord> | undefined {
-  for (const t of tiles) {
-    const buf = readFileSync(`${dir}/tiles/o${order}/${t.ipix}.bin`);
+  // 只读目标星 J2000 位置附近的块（历元 1991.25 的记录自行很小，不会离 J2000 位置太远）
+  const seen = new Set<number>();
+  for (const ipix of queryCone(order, dirFromRaDec(ra * DEG, dec * DEG), (5 / 60) * DEG)) {
+    if (seen.has(ipix)) continue;
+    seen.add(ipix);
+    const file = `${dir}/tiles/o${order}/${ipix}.bin`;
+    if (!existsSync(file)) continue;
+    const buf = readFileSync(file);
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     const h = decodeStarHeader(view);
     for (let i = 0; i < h.count; i++) {

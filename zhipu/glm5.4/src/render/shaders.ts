@@ -1,0 +1,242 @@
+// GLSL ES 3.00 着色器源码。恒星外观公式与 src/render/star-appearance.ts 一致，
+// 视位置公式与 src/astro/stars.ts 的 starApparentApprox 一致（JS 镜像与精度测试见 star-frame.ts）。
+
+const HEADER = `#version 300 es
+precision highp float;
+precision highp int;
+`;
+
+/** 星表记录的属性声明（28 字节记录直接作为顶点属性，见 src/data/star-format.ts）。 */
+const RECORD_ATTRIBUTES = `layout(location = 0) in uint aRaQ;    // 赤经 × 2^32/360
+layout(location = 1) in int aDecQ;   // 赤纬 × 2^31/90
+layout(location = 2) in ivec2 aPm;   // μα*、μδ（mas/年）
+layout(location = 3) in int aPlx;    // 视差 × 10（mas）
+layout(location = 4) in uint aMag;   // (V + 4) × 100（无符号类型必须对应 uint，否则 WebGL2 拒绝绘制）
+layout(location = 5) in int aBv;     // (B−V) × 100
+layout(location = 6) in uint aFlags; // 位 0：历元 J1991.25
+`;
+
+/** 每帧共享的 uniform：视位置参数、相机、外观。 */
+const FRAME_UNIFORMS = `uniform mat3 uToHorizon;    // GCRS → 地平系 (N, Up, E)
+uniform vec3 uBeta;         // 观测者质心速度 / c
+uniform vec3 uObsPos;       // 观测者质心位置（AU）
+uniform vec3 uSunDir;       // 自观测者指向太阳
+uniform float uDeflectK;    // 太阳引力偏转常数 / 日地距离
+uniform float uDt2000;      // 自 J2000.0 的年数
+uniform float uDt1991;      // 自 J1991.25 的年数
+uniform vec3 uCenter;       // 视线方向（地平系）
+uniform vec3 uRight;        // 屏幕向右
+uniform vec3 uUp;           // 屏幕向上
+uniform float uScale;       // NDC 比例 = 1 / (2·tan(视场角/4))
+uniform vec2 uViewport;     // 设备像素
+uniform float uDpr;         // 设备像素 / CSS 像素
+uniform float uMagLimit;    // 星等上限
+uniform float uExtinction;  // 大气消光系数（星等/大气质量），0 = 关闭
+// 以自然夜天亮度为单位的恒星强度 → HDR 缓冲的 cd/m²（没有 HDR 目标时再乘上曝光）
+uniform float uIntensityScale;
+uniform sampler2D uColorLut;
+`;
+
+/** GPU 路径：直接读取星表记录，逐星计算视位置（astro/stars.ts 的 starApparentApprox）。 */
+export const starVertexGpu = `${HEADER}${RECORD_ATTRIBUTES}${FRAME_UNIFORMS}
+out vec2 vUv;
+flat out vec3 vColor;
+flat out float vFlux;    // 高斯核心的总通量（像素积分后中心亮度 = 通量 / 2πσ²）
+flat out float vHalo;    // 光晕振幅
+flat out float vSigma;   // 核心 σ（设备像素）
+flat out float vHalfPx;  // 精灵半宽（设备像素）
+
+const float PI = 3.14159265358979323846;
+const float MAS_PER_RAD = 206264806.24709636;
+const float MAG_REFERENCE = 6.5;
+const float INTENSITY_GAIN = 32.0;
+const float INTENSITY_EXP = 0.45;
+const float SIZE_BASE_PX = 1.1;
+const float SIZE_EXP = 0.18;
+const float MIN_SIZE_PX = 0.6;
+const float HALO_EXTENT = 4.0;
+const float HALO_GAIN = 20.0;
+const float SIGMA_RATIO = 0.6;
+const float SIGMA_MIN_PX = 0.4;
+
+// 消光用的大气质量（Kasten & Young），与 star-appearance.ts 的 quickExtinction 一致
+float quickAirmass(float sinAlt) {
+  float h = max(0.0, degrees(asin(clamp(sinAlt, -1.0, 1.0))));
+  return max(1.0, 1.0 / (sin(radians(h)) + 0.50572 * pow(h + 6.07995, -1.6364)));
+}
+
+// 星等（含消光）→ (核心半径 设备像素, 核心亮度, 光晕振幅)。与 starAppearance() 一致
+vec3 starAppearance(float mag, float sinAlt) {
+  float m = mag + uExtinction * quickAirmass(sinAlt);
+  float flux = exp2(-1.3287712379554973 * (m - MAG_REFERENCE)); // 10^(-0.4 (m - 6.5))
+  float size = max(MIN_SIZE_PX, SIZE_BASE_PX * pow(flux, SIZE_EXP)) * uDpr;
+  float intensity = INTENSITY_GAIN * pow(flux, INTENSITY_EXP);
+  float halo = HALO_GAIN * clamp(0.125 - 0.1 * (m - MAG_REFERENCE), 0.0, 0.8);
+  return vec3(size, intensity, halo);
+}
+
+void main() {
+  float mag = float(aMag) * 0.01 - 4.0;
+  if (mag > uMagLimit) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
+  }
+  // 记录里的量化值 → 弧度（float(aRaQ) 的舍入误差 < 0.1″，远小于本路径的像素尺度）
+  float ra = float(aRaQ) * (360.0 / 4294967296.0) * (PI / 180.0);
+  float dec = float(aDecQ) * (90.0 / 2147483647.0) * (PI / 180.0);
+  float cosDec = cos(dec);
+  float sinDec = sin(dec);
+  float cosRa = cos(ra);
+  float sinRa = sin(ra);
+  vec3 u0 = vec3(cosDec * cosRa, cosDec * sinRa, sinDec);
+
+  // 自行：沿大圆移动 θ = μ·Δt
+  float dt = (aFlags & 1u) != 0u ? uDt1991 : uDt2000;
+  vec2 pm = vec2(aPm) / MAS_PER_RAD;
+  float mu = length(pm);
+  vec3 n = u0;
+  if (mu > 0.0) {
+    vec3 east = vec3(-sinRa, cosRa, 0.0);
+    vec3 north = vec3(-sinDec * cosRa, -sinDec * sinRa, cosDec);
+    vec3 dir = (east * pm.x + north * pm.y) / mu;
+    float theta = mu * dt;
+    n = u0 * cos(theta) + dir * sin(theta);
+  }
+  // 周年视差：Δn = −ϖ·E⊥
+  if (aPlx > 0) {
+    float plx = float(aPlx) * 0.1 / MAS_PER_RAD;
+    n = normalize(n - plx * (uObsPos - dot(uObsPos, n) * n));
+  }
+  // 太阳引力光线偏转（一阶）
+  float c = dot(n, uSunDir);
+  float sin2 = 1.0 - c * c;
+  if (sin2 > 1e-6) {
+    n = normalize(n + (n - uSunDir * c) * (uDeflectK * (1.0 + c) / (2.0 * sin2)));
+  }
+  // 一阶光行差：Δn = β − (β·n)n
+  n = normalize(n + uBeta - dot(uBeta, n) * n);
+
+  // 地平系 → 屏幕立体投影
+  vec3 h = uToHorizon * n;
+  float w = 1.0 + dot(h, uCenter);
+  if (w < 0.05) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
+  }
+  vec2 ndc = vec2(dot(h, uRight), dot(h, uUp)) * (2.0 / w) * uScale;
+  vec3 app = starAppearance(mag, h.y);
+  float sigma = max(SIGMA_MIN_PX, SIGMA_RATIO * app.x);
+  float halfPx = max(app.x * (1.0 + HALO_EXTENT * app.z / HALO_GAIN), 3.0 * sigma + 0.5);
+  // 屏幕外裁剪必须按整颗星（4 个顶点一致）判断：若只裁掉部分顶点，三角形条带会从屏幕中心拉出细长的楔形
+  vec2 reach = vec2(2.0 * halfPx) / uViewport;
+  if (abs(ndc.x) > 1.0 + reach.x || abs(ndc.y) > 1.0 + reach.y) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
+  }
+  vec2 corner = vec2((gl_VertexID & 1) != 0 ? 1.0 : -1.0, (gl_VertexID & 2) != 0 ? 1.0 : -1.0);
+  ndc += corner * (2.0 * halfPx) / uViewport;
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  vUv = corner;
+  float bv = float(aBv) * 0.01;
+  vColor = textureLod(uColorLut, vec2(clamp((bv + 0.5) / 4.5, 0.0, 1.0), 0.5), 0.0).rgb;
+  vFlux = app.y * (2.0 * PI * sigma * sigma) * uIntensityScale;
+  vHalo = app.z * uIntensityScale;
+  vSigma = sigma;
+  vHalfPx = halfPx;
+}
+`;
+
+/** CPU 精确路径：位置已在地平系用双精度算好，这里只排布精灵。 */
+export const starVertexPoints = `${HEADER}
+layout(location = 0) in vec2 aNdc;
+layout(location = 1) in vec2 aHalf;
+layout(location = 2) in vec3 aColor;
+layout(location = 3) in vec3 aParams;  // 核心亮度、光晕振幅、核心 σ（设备像素）
+uniform vec2 uViewport;
+uniform float uIntensityScale;
+out vec2 vUv;
+flat out vec3 vColor;
+flat out float vFlux;
+flat out float vHalo;
+flat out float vSigma;
+flat out float vHalfPx;
+
+void main() {
+  if (abs(aNdc.x) > 1.0 + 2.0 * aHalf.x / uViewport.x || abs(aNdc.y) > 1.0 + 2.0 * aHalf.y / uViewport.y) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
+  }
+  vec2 corner = vec2((gl_VertexID & 1) != 0 ? 1.0 : -1.0, (gl_VertexID & 2) != 0 ? 1.0 : -1.0);
+  gl_Position = vec4(aNdc + corner * (2.0 * aHalf) / uViewport, 0.0, 1.0);
+  vUv = corner;
+  vColor = aColor;
+  vFlux = aParams.x * (6.283185307179586 * aParams.z * aParams.z) * uIntensityScale;
+  vHalo = aParams.y * uIntensityScale;
+  vSigma = aParams.z;
+  vHalfPx = aHalf.x;
+}
+`;
+
+/**
+ * 恒星精灵：高斯核心 + 随亮度增强的光晕，线性亮度，叠加混合。
+ * 核心按像素积分（高斯在像素方块上的积分 = x、y 两个方向的一维积分之积，用 erf 近似），
+ * 这样比像素还小的暗星也不会因为采样点落在像素中心之间而丢失亮度：
+ * 星心的像素亮度 ≈ 通量 / (2πσ²) = starAppearance 的核心亮度，σ 取下限 0.4 像素时通量 ≈ 亮度。
+ */
+export const starFragment = `${HEADER}
+in vec2 vUv;
+flat in vec3 vColor;
+flat in float vFlux;
+flat in float vHalo;
+flat in float vSigma;
+flat in float vHalfPx;
+out vec4 fragColor;
+
+// erf 的有理函数近似（Abramowitz & Stegun 7.1.26），|误差| < 1.5e-7
+float erfApprox(float x) {
+  float s = x < 0.0 ? -1.0 : 1.0;
+  x = abs(x);
+  float t = 1.0 / (1.0 + 0.3275911 * x);
+  float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);
+  return s * y;
+}
+
+// 单位通量的一维高斯（标准差 σ）在像素 [x − ½, x + ½] 上的积分
+float pixelGauss(float x, float sigma) {
+  float k = 0.7071067811865476 / sigma;
+  return 0.5 * (erfApprox((x + 0.5) * k) - erfApprox((x - 0.5) * k));
+}
+
+void main() {
+  float r2 = dot(vUv, vUv);
+  if (r2 > 1.0) discard;
+  float r = sqrt(r2);
+  vec2 px = vUv * vHalfPx;
+  float core = pixelGauss(px.x, vSigma) * pixelGauss(px.y, vSigma) * vFlux;
+  // 光晕：随亮星增强、范围扩大，到精灵边缘平滑归零
+  float glow = vHalo * exp(-2.5 * r) * (1.0 - r) * (1.0 - r);
+  float a = core + glow;
+  fragColor = vec4(vColor * a, a);
+}
+`;
+
+/** 色调映射：显示值 = 1 − exp(−曝光 × 线性亮度)，曝光由天光亮度决定（见 renderer.ts）。 */
+export const toneVertex = `${HEADER}
+out vec2 vUv;
+void main() {
+  vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float(gl_VertexID & 2) * 2.0 - 1.0);
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+export const toneFragment = `${HEADER}
+uniform sampler2D uImage;
+uniform float uExposure;
+in vec2 vUv;
+out vec4 fragColor;
+void main() {
+  vec3 c = texture(uImage, vUv).rgb;
+  fragColor = vec4(vec3(1.0) - exp(-c * uExposure), 1.0);
+}
+`;
