@@ -1,9 +1,10 @@
-// 应用入口：全屏画布 + 轻量 HUD。完整的控制面板在后续阶段加入；这里先把渲染管线跑起来。
+// 应用入口：全屏画布 + 轻量 HUD + 标签层。完整的控制面板在后续阶段加入；这里先把渲染管线跑起来。
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { render } from 'preact';
 import '@/app.css';
 import { Planetarium, type PlanetariumStatus } from './app/planetarium.ts';
+import { LabelLayer } from './app/label-layer.ts';
 import type { PickedStar } from './render/picking.ts';
 import { jdToCalendar } from './astro/time.ts';
 import { formatTyc } from './data/star-format.ts';
@@ -14,6 +15,27 @@ const clock = signal(Date.now() / 86400000 + 2440587.5);
 const error = signal<string | null>(null);
 const ready = signal(false);
 const rate = signal(0);
+
+/** 显示开关（键为 Planetarium 上的字段名）。 */
+const TOGGLES = [
+  ['atmosphereOn', '大气'],
+  ['showGround', '地面'],
+  ['showConstellations', '星座'],
+  ['showChinese', '星官'],
+  ['showEquatorialGrid', '赤道网格'],
+  ['showAzimuthalGrid', '地平网格'],
+  ['showLabels', '星名'],
+] as const;
+type ToggleKey = (typeof TOGGLES)[number][0];
+const toggles = signal<Record<ToggleKey, boolean>>({
+  atmosphereOn: true,
+  showGround: true,
+  showConstellations: true,
+  showChinese: false,
+  showEquatorialGrid: false,
+  showAzimuthalGrid: false,
+  showLabels: true,
+});
 
 const RATES: Array<[string, number]> = [
   ['⏸', 0],
@@ -55,8 +77,12 @@ function App() {
     }
     planetariumRef.current = p;
     if (import.meta.env.DEV) (window as unknown as { __xingtu: Planetarium }).__xingtu = p;
+    const labels = new LabelLayer(canvas.parentElement ?? document.body);
+    p.onLabels = (l) => labels.update(l);
+    for (const [key] of TOGGLES) p[key] = toggles.value[key];
     p.onStatus = (s) => {
-      status.value = s;
+      // 同一对象每帧原地更新，复制一份让 signals 察觉变化
+      status.value = { ...s };
     };
     p.onPick = (s) => {
       picked.value = s;
@@ -78,9 +104,17 @@ function App() {
     return () => {
       window.clearInterval(tick);
       p.dispose();
+      labels.dispose();
       planetariumRef.current = null;
     };
   }, []);
+
+  const toggle = (key: ToggleKey): void => {
+    const next = !toggles.value[key];
+    toggles.value = { ...toggles.value, [key]: next };
+    const p = planetariumRef.current;
+    if (p) p[key] = next;
+  };
 
   const setRate = (r: number): void => {
     rate.value = r;
@@ -133,6 +167,14 @@ function App() {
         )}
         {error.value && <span class="error">{error.value}</span>}
       </div>
+
+      <nav class="hud layers">
+        {TOGGLES.map(([key, label]) => (
+          <button class={toggles.value[key] ? 'on' : ''} onClick={() => toggle(key)} key={key}>
+            {label}
+          </button>
+        ))}
+      </nav>
 
       <div class="hud timebar">
         {RATES.map(([label, r]) => (

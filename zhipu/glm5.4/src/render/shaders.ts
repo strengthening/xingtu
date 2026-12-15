@@ -240,3 +240,164 @@ void main() {
   fragColor = vec4(vec3(1.0) - exp(-c * uExposure), 1.0);
 }
 `;
+
+// ---------------------------------------------------------------------------
+// 天空背景（HDR）：每个像素反投影得到视线方向，按大气模型（atmosphere.ts 的 skyBrightness）给出天光亮度。
+// 晨昏蒙影、月光、地平方向的增亮都在这里逐像素计算；关闭大气时输出 0。
+// ---------------------------------------------------------------------------
+
+/** 全屏三角形 + 视线方向（立体投影平面坐标直接线性插值，再反投影，精确）。 */
+export const FULLSCREEN_VERTEX = `${HEADER}
+uniform vec2 uScale2; // (1/ndcScale, 1/ndcScale)
+out vec2 vPlane;
+void main() {
+  vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float(gl_VertexID & 2) * 2.0 - 1.0);
+  vPlane = p / uScale2;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const DIR_FROM_PLANE = `
+// 立体投影平面坐标 → 单位方向
+vec3 dirFromPlane(vec2 z, vec3 c, vec3 r, vec3 u) {
+  float rho2 = dot(z, z);
+  return normalize(c * (4.0 - rho2) + (r * z.x + u * z.y) * 4.0);
+}
+`;
+
+/** 天空背景片元着色器（HDR，cd/m²）。 */
+export const skyFragment = `${HEADER}
+uniform vec3 uCenter;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform vec3 uSunDir;     // 地平系（真位置）
+uniform vec3 uMoonDir;
+uniform float uMoonIllum;
+uniform float uExtinction;
+uniform float uSkyScale;
+uniform float uAtmosphere; // 1 = 开启
+uniform float uLumMag0;
+uniform float uMoonGlow;
+in vec2 vPlane;
+out vec4 fragColor;
+${DIR_FROM_PLANE}
+
+float lum(float mag) { return uLumMag0 * exp2(-1.3287712379554973 * mag); }
+float airmassOf(float altDeg) {
+  altDeg = clamp(altDeg, 0.0, 90.0);
+  return max(1.0, 1.0 / (sin(radians(altDeg)) + 0.50572 * pow(altDeg + 6.07995, -1.6364)));
+}
+// 双 Henyey–Greenstein 散射相函数，归一化到 90° 处为 1
+float scatteringPhase(float cosRho) {
+  float hg1 = (1.0 - 0.64) / (12.566370614359172 * pow(1.64 - 1.6 * cosRho, 1.5));
+  float hg2 = (1.0 - 0.25) / (12.566370614359172 * pow(1.25 + 1.0 * cosRho, 1.5));
+  return (0.5 * hg1 + 0.5 * hg2) / 0.0281730725; // 除以 ρ = 90° 处的值（与 atmosphere.ts 的 scatteringPhase 一致）
+}
+// 太阳高度角（度）→ 天顶亮度相对自然夜天光之比的对数（经验曲线）
+float twilightLogRatio(float sunAltDeg) {
+  if (sunAltDeg >= 0.0) return 7.34 + 0.006 * sunAltDeg;
+  if (sunAltDeg >= -14.0) return 0.0413 * sunAltDeg * sunAltDeg + 1.081 * sunAltDeg + 7.34;
+  if (sunAltDeg >= -18.0) return (0.3 * (sunAltDeg + 18.0)) / 4.0;
+  return 0.0;
+}
+
+void main() {
+  vec3 d = dirFromPlane(vPlane, uCenter, uRight, uUp);
+  float altDeg = degrees(asin(clamp(d.y, -1.0, 1.0)));
+  if (uAtmosphere < 0.5) {
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+  float x = airmassOf(altDeg);
+  float k = uExtinction;
+  // 自然夜天光
+  vec3 total = vec3(lum(21.7) * (0.7 + 0.3 * x));
+  // 月光
+  if (uMoonIllum > 0.0 && degrees(asin(clamp(uMoonDir.y, -1.0, 1.0))) >= -0.5) {
+    float xm = airmassOf(degrees(asin(clamp(uMoonDir.y, -1.0, 1.0))));
+    float scatter = (1.0 - exp2(-1.3287712379554973 * k * x)) / (1.0 - exp2(-1.3287712379554973 * k));
+    float rhoMoon = acos(clamp(dot(d, uMoonDir), -1.0, 1.0));
+    total += uMoonGlow * uMoonIllum * exp2(-1.3287712379554973 * k * xm) * scatter * scatteringPhase(cos(rhoMoon));
+  }
+  // 晨昏蒙影与白昼
+  float sunAltDeg = degrees(asin(clamp(uSunDir.y, -1.0, 1.0)));
+  float ratio = exp2(twilightLogRatio(sunAltDeg) * 3.321928094887362);
+  float rhoSun = acos(clamp(dot(d, uSunDir), -1.0, 1.0));
+  float towardSun = 1.0 + 2.0 * exp(-rhoSun / 0.6981317007977318);
+  float horizonBoost = 1.12 / (sin(clamp(radians(altDeg), 0.0, 1.5707963267948966)) + 0.12);
+  float twilight = lum(21.7) * (ratio - 1.0) * (towardSun * horizonBoost);
+  total += vec3(twilight);
+  // 颜色
+  float logRatio = log2(ratio) / 3.321928094887362; // = log10(ratio)
+  float daylight = clamp((logRatio - 1.0) / 5.0, 0.0, 1.0);
+  float warm = clamp(1.0 - daylight, 0.0, 1.0) * clamp((logRatio - 0.5) / 4.0, 0.0, 1.0) * clamp((towardSun - 1.0) / 2.0, 0.0, 1.0);
+  vec3 nightColor = vec3(0.72, 0.82, 1.0);
+  vec3 dayColor = vec3(0.42, 0.64, 1.0);
+  float mixv = mix(nightColor[0], 1.0, warm);
+  float mixd = mix(nightColor[1], 0.8, warm);
+  vec3 color = vec3(mix(mixv, dayColor[0], daylight), mix(mixd, dayColor[1], daylight), mix(nightColor[2], dayColor[2], daylight));
+  fragColor = vec4(total * uSkyScale * color, 1.0);
+}
+`;
+
+/** 地面片元着色器（显示空间，绘制在色调映射之后、覆盖网格与星座线之上）。 */
+export const groundFragment = `${HEADER}
+uniform vec2 uScale2;
+uniform vec3 uCenter;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform vec3 uGroundColor;
+uniform float uHorizonRad; // 真高度角低于此值的像素为地面（折射开启时约 −34′）
+uniform float uEdgeRad;     // 半个像素对应的角度，边缘抗锯齿
+in vec2 vPlane;
+out vec4 fragColor;
+${DIR_FROM_PLANE}
+
+void main() {
+  vec3 d = dirFromPlane(vPlane, uCenter, uRight, uUp);
+  float alt = asin(clamp(d.y, -1.0, 1.0));
+  float cover = 1.0 - smoothstep(uHorizonRad - uEdgeRad, uHorizonRad + uEdgeRad, alt);
+  if (cover <= 0.0) discard;
+  // 向下越深越暗
+  float depth = clamp(-alt / 1.5707963267948966, 0.0, 1.0);
+  vec3 col = uGroundColor * (1.0 - 0.6 * depth);
+  fragColor = vec4(col, cover);
+}
+`;
+
+/** 线段（显示空间）：每条线段 6 个顶点，顶点带屏幕空间方向与侧向，按像素宽度加粗，两端各延长同样距离。 */
+export const lineVertex = `${HEADER}
+layout(location = 0) in vec2 aPos;   // NDC
+layout(location = 1) in vec2 aDir;   // 像素空间单位方向
+layout(location = 2) in float aSide; // -1 / +1
+layout(location = 3) in float aAlpha;
+layout(location = 4) in float aEnd;  // 线段起点 -1 / 终点 +1
+uniform vec2 uViewport;
+uniform float uHalfWidthPx;
+uniform float uExtendPx; // 向两侧及两端延长的像素数（≥ 半宽，含抗锯齿边带）
+out float vSide;
+out float vAlpha;
+void main() {
+  vec2 px = aPos * uViewport * 0.5;
+  vec2 n = vec2(-aDir.y, aDir.x) * (uExtendPx * aSide);
+  vec2 q = px + n + aDir * (uExtendPx * aEnd);
+  gl_Position = vec4(q / (uViewport * 0.5), 0.0, 1.0);
+  vSide = aSide;
+  vAlpha = aAlpha;
+}
+`;
+
+export const lineFragment = `${HEADER}
+uniform vec3 uColor;
+uniform float uHalfWidthPx;
+uniform float uExtendPx;
+in float vSide;
+in float vAlpha;
+out vec4 fragColor;
+void main() {
+  // vSide 在四边形上线性插值，乘以延长度即到中心线的有向距离（像素）
+  float dist = abs(vSide * uExtendPx);
+  float cover = clamp(uHalfWidthPx - dist + 0.5, 0.0, 1.0);
+  fragColor = vec4(uColor, cover * vAlpha);
+}
+`;

@@ -6,7 +6,9 @@ import {
   extinctionMagnitudes,
   luminanceFromMagnitude,
   refractionFromApparent,
+  refraction,
   refractedAltitude,
+  refractedDirection,
   skyBrightness,
   trueAltitude,
 } from './atmosphere.ts';
@@ -120,5 +122,45 @@ describe('天光亮度', () => {
     );
     expect(s.luminance).toBe(0);
     expect(luminanceFromMagnitude(s.magPerArcsec2)).toBe(0);
+  });
+});
+
+describe('refractedDirection', () => {
+  it('真地平上的点被抬升（模型值约 25.6′），方位不变', () => {
+    const d = refractedDirection([Math.cos(0.1), 0, Math.sin(0.1)]);
+    expect(Math.asin(d[1])).toBeCloseTo(refraction(0), 12);
+    expect(Math.asin(d[1]) / (Math.PI / 180)).toBeCloseTo(0.4258, 3);
+    expect(Math.atan2(d[2], d[0])).toBeCloseTo(0.1, 12);
+    expect(Math.hypot(d[0], d[1], d[2])).toBeCloseTo(1, 12);
+  });
+  it('真高度角 −R(0)（视地平）的点折射到视高度角 0；与 trueAltitude 互逆', () => {
+    const h = -refractionFromApparent(0);
+    expect(h / (Math.PI / 180)).toBeCloseTo(-0.483, 3);
+    const d = refractedDirection([Math.cos(h), Math.sin(h), 0]);
+    expect(d[1]).toBeCloseTo(0, 9);
+    const up = refractedDirection([
+      Math.cos(0.5 * (Math.PI / 180)),
+      Math.sin(0.5 * (Math.PI / 180)),
+      0,
+    ]);
+    expect(trueAltitude(Math.asin(up[1]))).toBeCloseTo(0.5 * (Math.PI / 180), 12);
+  });
+  it('地平以下的折射量连续衰减到 0', () => {
+    const r1 =
+      Math.asin(refractedDirection([Math.cos(-Math.PI / 180), Math.sin(-Math.PI / 180), 0])[1]) +
+      Math.PI / 180;
+    const r2 =
+      Math.asin(
+        refractedDirection([Math.cos(-2 * (Math.PI / 180)), Math.sin(-2 * (Math.PI / 180)), 0])[1],
+      ) +
+      2 * (Math.PI / 180);
+    expect(r2 / r1).toBeCloseTo(0.5, 6);
+    expect(
+      refractedDirection([
+        Math.cos(-3.1 * (Math.PI / 180)),
+        Math.sin(-3.1 * (Math.PI / 180)),
+        0,
+      ])[1],
+    ).toBeCloseTo(Math.sin(-3.1 * (Math.PI / 180)), 12);
   });
 });

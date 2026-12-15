@@ -24,7 +24,32 @@ import { Renderer } from '@/render/renderer.ts';
 import { ExactStars, recordOf } from '@/render/exact-stars.ts';
 import { pickStar, type PickedStar } from '@/render/picking.ts';
 import { type StarFrame, horizonToIcrsApprox, starFrame } from '@/render/star-frame.ts';
-import { NATURAL_SKY_LUMINANCE } from '@/astro/atmosphere.ts';
+import {
+  type AtmosphereConfig,
+  DEFAULT_ATMOSPHERE,
+  NATURAL_SKY_LUMINANCE,
+  refractionFromApparent,
+  refractedDirection,
+  skyBrightness,
+} from '@/astro/atmosphere.ts';
+import { computeBodies, type BodyState } from '@/astro/solarsystem.ts';
+import {
+  azimuthalGrid,
+  cardinalDirs,
+  equatorialGrid,
+  type GridSpec,
+  horizonCircle,
+} from '@/render/grids.ts';
+import { LineBatch } from '@/render/lines.ts';
+import { PolylineSet, projectDirs } from '@/render/overlay.ts';
+import {
+  estimateTextWidth,
+  layoutLabels,
+  type LabelCandidate,
+  type PlacedLabel,
+} from '@/render/labels.ts';
+import { loadSkyData, type SkyData } from '@/data/sky-data.ts';
+import { SkyAnchors } from '@/render/sky-anchors.ts';
 
 /** 视场角小于此值时改用 CPU 双精度精确路径。 */
 export const EXACT_FOV_DEG = 1.0;
@@ -35,6 +60,20 @@ const FINE_ORDER = 5;
 const COARSE_ORDER = 2;
 const NEST_SHIFT = 2 * (FINE_ORDER - COARSE_ORDER);
 const DEG = Math.PI / 180;
+
+/**
+ * 星等上限随天光亮度的下降量：肉眼极限星等约随天光每亮 2.5 倍下降 1.9 等
+ * （21.7 等/平方角秒 → 6.5 等；满月约 18.5 → 4 等）。满月约 −2.3 等，晨昏蒙影可达 −5 等以上。
+ */
+export function magLossForSkyLuminance(skyLuminance: number): number {
+  const ratio = Math.max(1, skyLuminance / NATURAL_SKY_LUMINANCE);
+  return 0.76 * 2.5 * Math.log10(ratio);
+}
+
+/** 视场角 → 星名标签的星等上限：默认 2 等，放大时逐渐放宽（最多 7 等）。 */
+export function labelMagLimit(fovDeg: number): number {
+  return Math.min(7, Math.max(2, 2 + 2.2 * Math.log10(60 / Math.max(0.05, fovDeg))));
+}
 
 /** 视场角 → 星等上限（连续分段线性）。广视场只画亮星，放大时逐渐显示暗星。 */
 const MAG_LIMIT_TABLE: ReadonlyArray<readonly [number, number]> = [
@@ -89,10 +128,10 @@ export interface PlanetariumOptions {
   /** UTC 儒略日 */
   jdUtc?: number;
   view?: Partial<ViewSpec>;
-  /** 大气消光系数（星等/大气质量） */
-  extinction?: number;
-  /** 天光亮度（cd/m²） */
-  skyLuminance?: number;
+  /** 大气参数（气压、气温、消光系数、天光倍率） */
+  atmosphere?: Partial<AtmosphereConfig>;
+  /** 天空文化数据目录（相对站点根），默认 `<base>sky` */
+  skyDataUrl?: string;
 }
 
 interface LevelGeometry {
@@ -110,16 +149,39 @@ export class Planetarium {
   /** 天文条件（随时间/地点重算） */
   site!: SiteState;
   frame!: StarFrame;
-  extinction: number;
-  skyLuminance: number;
-  skyColor: readonly [number, number, number] = [0.72, 0.82, 1.0];
+  /** 太阳、月亮与行星（随 site 重算） */
+  bodies: BodyState[] = [];
+  /** 大气参数 */
+  atmosphere: AtmosphereConfig;
+  /** 天光、消光与折射的总开关 */
+  atmosphereOn = true;
+  /** 显示选项 */
+  showGround = true;
+  showEquatorialGrid = false;
+  showAzimuthalGrid = false;
+  showConstellations = true;
+  showChinese = false;
+  showLabels = true;
+  showCardinals = true;
+  /** 天顶天光亮度（cd/m²），曝光参考 */
+  skyLuminance = NATURAL_SKY_LUMINANCE;
+  /** 地面的界限（真高度角，弧度）：折射开启时约 −29′ */
+  horizonRad = 0;
+  /** 天空文化数据（星名、星座连线、星官）；加载失败时为 null */
+  skyData: SkyData | null = null;
+  /** 连找不到位置的连线端点数（加载后统计一次） */
+  missingAnchors = 0;
   /** 天体运动的速率（天/秒），0 = 暂停 */
   timeRate = 0;
   /** 视向速度（km/s）按 HIP 编号，供精确路径使用（可选） */
   rvByHip: ReadonlyMap<number, number> | undefined;
+  /** 星名标签与连线端点 */
+  readonly anchors = new SkyAnchors();
 
   onPick: ((picked: PickedStar | null) => void) | null = null;
   onStatus: ((status: PlanetariumStatus) => void) | null = null;
+  /** 每帧的标签布局结果（界面层据此更新 DOM） */
+  onLabels: ((labels: readonly PlacedLabel[]) => void) | null = null;
   onReady: (() => void) | null = null;
   onError: ((message: string) => void) | null = null;
 
@@ -159,6 +221,20 @@ export class Planetarium {
     samples: Array<{ t: number; dir: Vec3 }>;
   } | null = null;
   private pinch: { dist: number } | null = null;
+  private readonly skyDataUrl: string;
+  private readonly fetchImpl: FetchLike | undefined;
+  // 覆盖图层
+  private gridEq = new PolylineSet();
+  private gridAz = new PolylineSet();
+  private horizonSet = new PolylineSet();
+  private gridBatch = new LineBatch(1, 1);
+  private overBatch = new LineBatch(1, 1, 1024);
+  private points = new Float64Array(2 * 8192);
+  private gridKey = '';
+  private gridCenter: Vec3 | null = null;
+  private gridFov = 0;
+  private labelCandidates: LabelCandidate[] = [];
+  private placedLabels: PlacedLabel[] = [];
 
   readonly canvas: HTMLCanvasElement;
 
@@ -175,8 +251,9 @@ export class Planetarium {
     );
     this.observer = opts.observer ?? { latDeg: 31.23, lonDeg: 121.47, elevationM: 10 };
     this.jdUtc = opts.jdUtc ?? Date.now() / 86400000 + 2440587.5;
-    this.extinction = opts.extinction ?? 0.2;
-    this.skyLuminance = opts.skyLuminance ?? NATURAL_SKY_LUMINANCE;
+    this.atmosphere = { ...DEFAULT_ATMOSPHERE, ...(opts.atmosphere ?? {}) };
+    this.skyDataUrl = opts.skyDataUrl ?? `${import.meta.env.BASE_URL}sky`.replace(/\/$/, '');
+    this.fetchImpl = opts.fetch;
     const view = opts.view ?? {};
     this.camera = new Camera(
       dirFromAltAz((view.altDeg ?? 35) * DEG, (view.azDeg ?? 180) * DEG),
@@ -188,7 +265,14 @@ export class Planetarium {
 
   /** 加载星表并开始渲染循环。 */
   async init(): Promise<void> {
-    await this.store.load();
+    // 天空文化数据与星表并行加载；前者失败不影响星图（只是没有连线与星名）
+    const [skyData] = await Promise.all([
+      loadSkyData(this.skyDataUrl, this.fetchImpl).catch((e: unknown) => {
+        this.onError?.(`天空文化数据加载失败：${e instanceof Error ? e.message : String(e)}`);
+        return null;
+      }),
+      this.store.load(),
+    ]);
     const levels = this.store.getCatalog().levels;
     const fine = levels.find((l) => l.order === FINE_ORDER);
     const coarse = levels.find((l) => l.order === COARSE_ORDER);
@@ -196,6 +280,11 @@ export class Planetarium {
     this.fineLevel = fine;
     this.coarseLevel = coarse;
     this.geometryFor(coarse);
+    if (skyData) {
+      this.skyData = skyData;
+      this.missingAnchors = this.anchors.resolve(this.store.getBright(), skyData);
+    }
+    this.updateSite(true);
     this.attachInput();
     this.resize();
     this.onReady?.();
@@ -237,8 +326,23 @@ export class Planetarium {
     return this.site.time;
   }
 
+  /** 生效的消光系数（星等/大气质量）；大气关闭时为 0。 */
+  get extinction(): number {
+    return this.atmosphereOn ? this.atmosphere.extinction : 0;
+  }
+
+  set extinction(k: number) {
+    this.atmosphere.extinction = k;
+  }
+
+  /** 地平系方向 → 视位置（大气关闭时原样返回）。 */
+  refracted(dir: Vec3): Vec3 {
+    return this.atmosphereOn ? refractedDirection(dir, this.atmosphere) : dir;
+  }
+
+  /** 当前绘制的星等上限：随视场放宽，随天光变亮而收紧。 */
   get magLimit(): number {
-    return magLimitForFov(this.camera.getFovDeg());
+    return magLimitForFov(this.camera.getFovDeg()) - magLossForSkyLuminance(this.skyLuminance);
   }
 
   // ---------------------------------------------------------------- 内部：天文条件
@@ -252,6 +356,35 @@ export class Planetarium {
     this.site = site;
     this.frame = starFrame(site);
     this.exactKey = '';
+    this.gridKey = '';
+    this.bodies = computeBodies(site);
+    this.horizonRad = this.atmosphereOn ? -refractionFromApparent(0, this.atmosphere) : 0;
+    // 曝光参考：天顶的天光亮度
+    if (this.atmosphereOn) {
+      const sun = this.bodies[0]!;
+      const moon = this.bodies[1]!;
+      const zen: Vec3 = [0, 1, 0];
+      this.skyLuminance = skyBrightness(
+        Math.PI / 2,
+        angleBetween(zen, sun.dirHor),
+        angleBetween(zen, moon.dirHor),
+        {
+          sunAlt: (sun.altDeg * Math.PI) / 180,
+          moonAlt: (moon.altDeg * Math.PI) / 180,
+          moonIlluminated: moon.illuminatedFraction,
+        },
+        this.atmosphere,
+      ).luminance;
+    } else {
+      this.skyLuminance = NATURAL_SKY_LUMINANCE;
+    }
+    if (this.skyData) {
+      this.anchors.update(this.exactKeyMeta(), site);
+      this.anchors.toHorizon(
+        this.frame,
+        this.atmosphereOn ? (d) => refractedDirection(d, this.atmosphere) : null,
+      );
+    }
   }
 
   // ---------------------------------------------------------------- 内部：块
@@ -429,12 +562,9 @@ export class Planetarium {
       );
       exact = this.exact;
     }
-    const lum = this.skyLuminance;
-    const sky: [number, number, number] = [
-      this.skyColor[0] * lum,
-      this.skyColor[1] * lum,
-      this.skyColor[2] * lum,
-    ];
+    const lines = this.buildOverlays(basis, scale, fov);
+    const sun = this.bodies[0];
+    const moon = this.bodies[1];
     this.renderer.render({
       frame: this.frame,
       basis,
@@ -443,9 +573,21 @@ export class Planetarium {
       extinction: this.extinction,
       tiles: this.drawList,
       exact,
-      skyColor: sky,
-      skyLuminance: lum,
+      skyColor: [0, 0, 0],
+      skyLuminance: this.skyLuminance,
+      sky:
+        this.atmosphereOn && sun && moon
+          ? {
+              sunDir: sun.dirHor,
+              moonDir: moon.dirHor,
+              moonIllum: moon.illuminatedFraction,
+              extinction: this.atmosphere.extinction,
+              skyScale: this.atmosphere.skyGlowScale,
+            }
+          : null,
+      ...lines,
     });
+    this.updateLabels(basis, scale, fov);
     // 状态
     const st = this.status;
     st.fovDeg = fov;
@@ -457,6 +599,198 @@ export class Planetarium {
       ? exact.instanceCount
       : this.drawList.reduce((s, t) => s + starCountBrighterThan(t.header, limit), 0);
     this.onStatus?.(st);
+  }
+
+  // ---------------------------------------------------------------- 内部：覆盖图层
+
+  /** 网格几何缓存：视线移动超过视场的 8% 或视场变化超过 1% 时重新生成。 */
+  private ensureGridGeometry(center: Vec3, fov: number): void {
+    const key = `${this.exactKeyMeta()}|${this.atmosphereOn ? 'r' : 'n'}`;
+    const moved =
+      !this.gridCenter ||
+      angleBetween(center, this.gridCenter) > 0.08 * fov * DEG ||
+      Math.abs(fov / this.gridFov - 1) > 0.01 ||
+      key !== this.gridKey;
+    if (!moved) return;
+    this.gridCenter = center;
+    this.gridFov = fov;
+    this.gridKey = key;
+    const radius = Math.min(Math.PI, this.viewConeRadius() + 0.1 * fov * DEG + (1 / 60) * DEG);
+    const spec: GridSpec = {
+      site: this.site,
+      center,
+      radius,
+      fovDeg: fov,
+      refracted: this.atmosphereOn,
+    };
+    if (this.showEquatorialGrid) {
+      this.gridEq.clear();
+      for (const p of equatorialGrid(spec)) this.gridEq.push(p);
+    }
+    if (this.showAzimuthalGrid) {
+      this.gridAz.clear();
+      for (const p of azimuthalGrid(spec)) this.gridAz.push(p);
+    }
+    this.horizonSet.clear();
+    for (const p of horizonCircle(spec)) this.horizonSet.push(p);
+  }
+
+  private ensurePoints(count: number): Float64Array {
+    if (this.points.length < count)
+      this.points = new Float64Array(Math.max(count, this.points.length * 2));
+    return this.points;
+  }
+
+  /** 组装本帧的线段图层。 */
+  private buildOverlays(
+    basis: ViewBasis,
+    scale: number,
+    fov: number,
+  ): {
+    lines: { batch: LineBatch; color: readonly [number, number, number]; widthPx: number } | null;
+    ground: { color: readonly [number, number, number]; horizonRad: number } | null;
+    overLines: {
+      batch: LineBatch;
+      color: readonly [number, number, number];
+      widthPx: number;
+    } | null;
+  } {
+    const grid = this.showEquatorialGrid || this.showAzimuthalGrid || this.showGround;
+    if (grid) this.ensureGridGeometry(basis.center, fov);
+    this.gridBatch.clear();
+    this.overBatch.clear();
+    if (this.showEquatorialGrid) {
+      const pts = this.ensurePoints(2 * this.gridEq.count);
+      const n = this.gridEq.project(basis, scale, pts);
+      this.gridBatch.polyline(pts, n, this.gridEq.starts, 0.5);
+    }
+    if (this.showAzimuthalGrid) {
+      const pts = this.ensurePoints(2 * this.gridAz.count);
+      const n = this.gridAz.project(basis, scale, pts);
+      this.gridBatch.polyline(pts, n, this.gridAz.starts, 0.5);
+    }
+    if (this.skyData && (this.showConstellations || this.showChinese)) {
+      const a = this.anchors;
+      if (a.length > 0) {
+        const pts = this.ensurePoints(2 * a.length);
+        projectDirs(a.dirsHor, a.length, basis, scale, pts);
+        if (this.showConstellations) this.emitLines(a.western.polylines, pts, 0.75);
+        if (this.showChinese) this.emitLines(a.chinese.polylines, pts, 0.85);
+      }
+    }
+    if (this.showGround) {
+      const pts = this.ensurePoints(2 * this.horizonSet.count);
+      const n = this.horizonSet.project(basis, scale, pts);
+      this.overBatch.polyline(pts, n, this.horizonSet.starts, 0.9);
+    }
+    const dark = this.skyLuminance > 20 * NATURAL_SKY_LUMINANCE;
+    return {
+      lines:
+        this.gridBatch.count > 0
+          ? {
+              batch: this.gridBatch,
+              color: dark ? [0.05, 0.08, 0.12] : [0.55, 0.62, 0.78],
+              widthPx: 1,
+            }
+          : null,
+      ground: this.showGround
+        ? { color: dark ? [0.32, 0.3, 0.24] : [0.045, 0.05, 0.035], horizonRad: this.horizonRad }
+        : null,
+      overLines:
+        this.overBatch.count > 0
+          ? {
+              batch: this.overBatch,
+              color: dark ? [0.1, 0.1, 0.1] : [0.75, 0.78, 0.7],
+              widthPx: 1.2,
+            }
+          : null,
+    };
+  }
+
+  /** 折线（锚点下标）→ 线段。端点在视线反方向附近（NaN）时跳过该段。 */
+  private emitLines(polylines: readonly number[][], pts: Float64Array, alpha: number): void {
+    for (const line of polylines) {
+      for (let i = 1; i < line.length; i++) {
+        const a = 2 * line[i - 1]!;
+        const b = 2 * line[i]!;
+        const ax = pts[a]!;
+        const ay = pts[a + 1]!;
+        const bx = pts[b]!;
+        const by = pts[b + 1]!;
+        if (ax !== ax || bx !== bx) continue;
+        this.gridBatch.segment(ax, ay, bx, by, alpha);
+      }
+    }
+  }
+
+  /** 标签：星名（按视场放宽星等）、方位点；贪心防重叠。 */
+  private updateLabels(basis: ViewBasis, scale: number, fov: number): void {
+    if (!this.onLabels) return;
+    const cands = this.labelCandidates;
+    cands.length = 0;
+    // 天光很亮（晨昏蒙影、白昼）时不显示星名
+    const starLabels = this.skyLuminance < 100 * NATURAL_SKY_LUMINANCE;
+    if (this.showLabels && starLabels && this.skyData) {
+      const limit = labelMagLimit(fov);
+      const a = this.anchors;
+      const h = a.dirsHor;
+      const c = basis.center;
+      const cosR = Math.cos(this.viewConeRadius() + 0.5 * DEG);
+      for (const i of a.order) {
+        const an = a.anchors[i]!;
+        if (an.mag > limit) break; // order 按星等升序
+        if (!an.name) continue;
+        const x = h[3 * i]!;
+        const y = h[3 * i + 1]!;
+        const z = h[3 * i + 2]!;
+        if (x * c[0] + y * c[1] + z * c[2] < cosR) continue;
+        const text = an.name.zh ?? an.name.iau ?? (fov < 45 ? an.name.bayer : undefined);
+        if (!text) continue;
+        cands.push({
+          id: `s${an.hip}`,
+          text,
+          dir: [x, y, z],
+          priority: an.mag,
+          size: an.mag < 1.5 ? 13 : 12,
+          cls: an.name.zh || an.name.iau ? 'star' : 'bayer',
+          alt: a.alts[i]!,
+        });
+      }
+    }
+    if (this.showCardinals) {
+      const names = ['北', '东北', '东', '东南', '南', '西南', '西', '西北'];
+      for (const cd of cardinalDirs({
+        site: this.site,
+        center: basis.center,
+        radius: Math.PI,
+        fovDeg: fov,
+        refracted: this.atmosphereOn,
+      })) {
+        cands.push({
+          id: `c${cd.azDeg}`,
+          text: names[cd.azDeg / 45]!,
+          dir: cd.dir,
+          priority: -1,
+          size: 14,
+          cls: 'cardinal',
+          dx: -estimateHalf(names[cd.azDeg / 45]!),
+          dy: -8,
+        });
+      }
+    }
+    layoutLabels(
+      cands,
+      basis,
+      scale,
+      {
+        widthPx: this.widthCss,
+        heightPx: this.heightCss,
+        maxLabels: 220,
+        horizonRad: this.showGround ? this.horizonRad : -Math.PI / 2,
+      },
+      this.placedLabels,
+    );
+    this.onLabels(this.placedLabels);
   }
 
   private exactKeyMeta(): string {
@@ -475,6 +809,8 @@ export class Planetarium {
     this.heightCss = h;
     this.renderer.dpr = dpr;
     this.renderer.resize(w * dpr, h * dpr);
+    this.gridBatch = new LineBatch(w, h);
+    this.overBatch = new LineBatch(w, h, 1024);
   }
 
   // ---------------------------------------------------------------- 输入
@@ -661,4 +997,9 @@ export class Planetarium {
     this.resizeObserver?.disconnect();
     this.renderer.dispose();
   }
+}
+
+/** 方位标签居中放置：估算文字宽度的一半，作为负的水平偏移。 */
+function estimateHalf(text: string): number {
+  return estimateTextWidth(text, 14) / 2;
 }

@@ -10,6 +10,7 @@
 // 用户界面的“大气”控制最终只是缩放这些量，见 README 的精度说明。
 
 import { LUMINANCE_PER_MAG0 } from './constants.ts';
+import { type Vec3 } from './vector.ts';
 
 const DEG = Math.PI / 180;
 const TAU = Math.PI * 2;
@@ -38,7 +39,7 @@ export const NATURAL_SKY_LUMINANCE = LUMINANCE_PER_MAG0 * 10 ** (-0.4 * 21.7);
  * 满月在天顶、距月 90°、消光 0.2 等/大气质量时天光总亮度（cd/m²），18.3 等/平方角秒。
  * 归一化时扣掉自然夜天光与天顶方向的月光消光，得到“未消光的满月月光”基准亮度。
  */
-const MOON_GLOW_LUMINANCE =
+export const MOON_GLOW_LUMINANCE =
   (LUMINANCE_PER_MAG0 * 10 ** (-0.4 * 18.3) - NATURAL_SKY_LUMINANCE) / 10 ** (-0.4 * 0.2);
 
 const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x));
@@ -92,6 +93,20 @@ export function trueAltitude(
 export function airmass(hApparent: number): number {
   const h = clamp(hApparent / DEG, 0, 90);
   return Math.max(1, 1 / (Math.sin(h * DEG) + 0.50572 * (h + 6.07995) ** -1.6364));
+}
+
+/**
+ * 地平系方向的大气折射（真位置 → 视位置）。真高度角 −28′（视地平）处的点被抬到视高度角 0；
+ * 地平以下按连续的方式逐渐撤去折射量（−1° 以下到 −3° 线性衰减到 0）。
+ */
+export function refractedDirection(dir: Vec3, cfg: AtmosphereConfig = DEFAULT_ATMOSPHERE): Vec3 {
+  const alt = Math.asin(Math.max(-1, Math.min(1, dir[1])));
+  const az = Math.atan2(dir[2], dir[0]);
+  let r = refraction(Math.max(alt, -DEG), cfg);
+  if (alt < -DEG) r *= Math.max(0, 1 - (-DEG - alt) / (2 * DEG));
+  const h = alt + r;
+  const cosH = Math.cos(h);
+  return [cosH * Math.cos(az), Math.sin(h), cosH * Math.sin(az)];
 }
 
 /** 消光（星等）：真高度角处穿过的大气造成的星等增量。 */

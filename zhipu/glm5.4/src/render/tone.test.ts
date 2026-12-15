@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NATURAL_SKY_LUMINANCE } from '@/astro/atmosphere.ts';
-import { DARK_DISPLAY, exposureForSkyLuminance, toneMap } from './tone.ts';
+import { DARK_DISPLAY, exposureForSkyLuminance, starLuminanceScale, toneMap } from './tone.ts';
 import { starAppearance } from './star-appearance.ts';
 
 describe('曝光与色调映射', () => {
@@ -26,21 +26,31 @@ describe('曝光与色调映射', () => {
     expect(day).toBeLessThan(1);
   });
 
-  it('暗星随天光变亮而淡出：12.5 等星在夜里可见、在满月下变暗、白昼不可见', () => {
-    const night = exposureForSkyLuminance(NATURAL_SKY_LUMINANCE);
-    const star = starAppearance(12.5).intensity; // 倍 L_night
-    // 恒星的光叠加在天光上：对比度 = 显示(天光 + 星) − 显示(天光)
+  it('恒星亮度系数补偿曝光自适应：starLuminanceScale · exposure ≡ DARK_DISPLAY', () => {
     const L = NATURAL_SKY_LUMINANCE;
-    const contrast = (e: number): number => toneMap((1 + star) * L, e) - toneMap(L, e);
-    const cNight = contrast(night);
-    const cMoon = contrast(exposureForSkyLuminance(NATURAL_SKY_LUMINANCE * 16));
-    const cDay = contrast(exposureForSkyLuminance(NATURAL_SKY_LUMINANCE * 2e7));
-    // 深夜：比天空亮约 6/255，肉眼可见的暗点
-    expect(cNight).toBeGreaterThan(0.015);
-    // 6.5 等星明显更亮
-    const bright = starAppearance(6.5).intensity;
-    expect(toneMap((1 + bright) * L, night) - toneMap(L, night)).toBeGreaterThan(0.15);
-    expect(cMoon).toBeLessThan(cNight);
-    expect(cDay).toBeLessThan(0.002);
+    for (const ratio of [0.5, 1, 7, 100, 1e4, 2e7]) {
+      const lum = L * ratio;
+      expect(starLuminanceScale(lum) * exposureForSkyLuminance(lum)).toBeCloseTo(DARK_DISPLAY, 9);
+    }
+  });
+
+  it('暗星随天光变亮而淡出，亮星在月光下依然明亮', () => {
+    const L = NATURAL_SKY_LUMINANCE;
+    // 恒星的光叠加在天光上：对比度 = 显示(天光 + 星) − 显示(天光)
+    const contrast = (mag: number, ratio: number): number => {
+      const lum = L * ratio;
+      const e = exposureForSkyLuminance(lum);
+      const star = starAppearance(mag).intensity * starLuminanceScale(lum);
+      return toneMap(lum + star, e) - toneMap(lum, e);
+    };
+    // 深夜：暗星是肉眼可见的微弱点，6.5 等星明显更亮
+    expect(contrast(12.5, 1)).toBeGreaterThan(0.02);
+    expect(contrast(6.5, 1)).toBeGreaterThan(0.3);
+    // 满月（16 倍天光）：亮星（3 等、天狼星）依旧明亮；暗星靠星等上限下降而淡出
+    expect(contrast(3, 16)).toBeGreaterThan(0.6);
+    expect(contrast(-1.5, 16)).toBeGreaterThan(0.85);
+    // 白昼：恒星淹没在天光里（天狼星也只比天空亮约 2%，经 sRGB 编码后不到 1 个灰阶）
+    expect(contrast(-1.5, 2e7)).toBeLessThan(0.03);
+    expect(contrast(3, 2e7)).toBeLessThan(0.03);
   });
 });

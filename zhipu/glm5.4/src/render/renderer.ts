@@ -16,6 +16,11 @@ import {
 } from './gl-util.ts';
 import type { ViewBasis } from './projection.ts';
 import {
+  groundFragment,
+  lineFragment,
+  lineVertex,
+  skyFragment,
+  FULLSCREEN_VERTEX,
   starFragment,
   starVertexGpu,
   starVertexPoints,
@@ -23,8 +28,11 @@ import {
   toneVertex,
 } from './shaders.ts';
 import { type StarFrame, mat3ColumnMajor } from './star-frame.ts';
-import { exposureForSkyLuminance } from './tone.ts';
-import { NATURAL_SKY_LUMINANCE } from '@/astro/atmosphere.ts';
+import { exposureForSkyLuminance, starLuminanceScale } from './tone.ts';
+import { MOON_GLOW_LUMINANCE } from '@/astro/atmosphere.ts';
+import { LUMINANCE_PER_MAG0 } from '@/astro/constants.ts';
+import { LINE_VERTEX_FLOATS, type LineBatch } from './lines.ts';
+import type { Vec3 } from '@/astro/vector.ts';
 
 export interface RenderFrame {
   /** 每帧天文参数 */
@@ -39,9 +47,44 @@ export interface RenderFrame {
   tiles: readonly StarTile[];
   /** CPU 精确路径的结果；非空时不画 tiles */
   exact: ExactStars | null;
-  /** 天空背景（线性 RGB × 亮度） */
+  /** 天空背景（线性 RGB × 亮度）——仅在 sky 为 null 时用作清屏色 */
   skyColor: readonly [number, number, number];
+  /** 曝光参考亮度（cd/m²，一般取天顶） */
   skyLuminance: number;
+  /** 逐像素天空背景（HDR）；null = 用 skyColor 清屏 */
+  sky: SkyPass | null;
+  /** 色调映射之后、地面之下绘制的线 */
+  lines: LinePass | null;
+  /** 地面 */
+  ground: GroundPass | null;
+  /** 地面之上绘制的线（地平线） */
+  overLines: LinePass | null;
+}
+
+/** 天空背景参数；方向均为地平系真位置。 */
+export interface SkyPass {
+  sunDir: Vec3;
+  moonDir: Vec3;
+  moonIllum: number;
+  /** 消光系数（星等/大气质量） */
+  extinction: number;
+  /** 天光亮度倍率 */
+  skyScale: number;
+}
+
+export interface LinePass {
+  batch: LineBatch;
+  /** 显示空间 RGB */
+  color: readonly [number, number, number];
+  /** 线宽（CSS 像素） */
+  widthPx: number;
+}
+
+export interface GroundPass {
+  /** 显示空间 RGB */
+  color: readonly [number, number, number];
+  /** 地面的界限（真高度角，弧度）：视线低于此值即为地面 */
+  horizonRad: number;
 }
 
 interface TileGpu {
@@ -49,13 +92,18 @@ interface TileGpu {
   buffer: WebGLBuffer;
 }
 
+interface Program {
+  program: WebGLProgram;
+  u: Record<string, WebGLUniformLocation | null>;
+}
+
 interface Programs {
-  star: WebGLProgram;
-  point: WebGLProgram;
-  tone: WebGLProgram;
-  starU: Record<string, WebGLUniformLocation | null>;
-  pointU: Record<string, WebGLUniformLocation | null>;
-  toneU: Record<string, WebGLUniformLocation | null>;
+  star: Program;
+  point: Program;
+  tone: Program;
+  sky: Program;
+  ground: Program;
+  line: Program;
 }
 
 export class Renderer {
@@ -71,6 +119,8 @@ export class Renderer {
   private exactBuffer: WebGLBuffer | null = null;
   private exactVao: WebGLVertexArrayObject | null = null;
   private toneVao: WebGLVertexArrayObject | null = null;
+  private lineVao: WebGLVertexArrayObject | null = null;
+  private lineBuffer: WebGLBuffer | null = null;
   private target: { fbo: WebGLFramebuffer; tex: WebGLTexture } | null = null;
   /** B−V 查色表（RGBA8），CPU 精确路径也用它取色 */
   readonly lut: Uint8Array;
@@ -105,21 +155,24 @@ export class Renderer {
 
   private initResources(): void {
     const gl = this.gl;
-    const star = compileProgram(gl, starVertexGpu, starFragment, '恒星');
-    const point = compileProgram(gl, starVertexPoints, starFragment, '恒星（精确路径）');
-    const tone = compileProgram(gl, toneVertex, toneFragment, '色调映射');
+    const prog = (vs: string, fs: string, name: string): Program => {
+      const program = compileProgram(gl, vs, fs, name);
+      return { program, u: uniformLocations(gl, program) };
+    };
     this.progs = {
-      star,
-      point,
-      tone,
-      starU: uniformLocations(gl, star),
-      pointU: uniformLocations(gl, point),
-      toneU: uniformLocations(gl, tone),
+      star: prog(starVertexGpu, starFragment, '恒星'),
+      point: prog(starVertexPoints, starFragment, '恒星（精确路径）'),
+      tone: prog(toneVertex, toneFragment, '色调映射'),
+      sky: prog(FULLSCREEN_VERTEX, skyFragment, '天空背景'),
+      ground: prog(FULLSCREEN_VERTEX, groundFragment, '地面'),
+      line: prog(lineVertex, lineFragment, '线段'),
     };
     this.lutTex = createLutTexture(gl, this.lut);
     this.exactBuffer = gl.createBuffer();
     this.exactVao = this.setupExactVao();
     this.toneVao = gl.createVertexArray();
+    this.lineBuffer = gl.createBuffer();
+    this.lineVao = this.setupLineVao();
     this.target = null;
     if (this.width > 1 || this.height > 1) this.resize(this.width, this.height);
   }
@@ -139,6 +192,28 @@ export class Renderer {
     gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 16);
     gl.enableVertexAttribArray(3);
     gl.vertexAttribPointer(3, 3, gl.FLOAT, false, stride, 28);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    return vao;
+  }
+
+  private setupLineVao(): WebGLVertexArrayObject | null {
+    const gl = this.gl;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuffer);
+    const stride = LINE_VERTEX_FLOATS * 4;
+    for (let i = 0; i < 5; i++) gl.vertexAttribDivisor(i, 0);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 8);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 16);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 20);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 24);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     return vao;
@@ -236,17 +311,27 @@ export class Renderer {
     gl.disable(gl.SCISSOR_TEST);
     // 恒星强度以自然夜天亮度为单位，写入 HDR 缓冲时换算成 cd/m²；没有 HDR 目标时再预先乘上曝光
     const exposure = this.hdr ? 1 : exposureForSkyLuminance(f.skyLuminance);
-    const intensityScale = NATURAL_SKY_LUMINANCE * exposure;
-    gl.clearColor(f.skyColor[0] * exposure, f.skyColor[1] * exposure, f.skyColor[2] * exposure, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    // 恒星强度（L_night 单位）→ 亮度：补偿曝光的自适应；无 HDR 目标时再预先乘上曝光
+    const intensityScale = starLuminanceScale(f.skyLuminance) * exposure;
+    if (f.sky) {
+      this.drawSky(p.sky, f, exposure);
+    } else {
+      gl.clearColor(
+        f.skyColor[0] * exposure,
+        f.skyColor[1] * exposure,
+        f.skyColor[2] * exposure,
+        1,
+      );
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
 
     if (f.exact) {
-      gl.useProgram(p.point);
-      const u = p.pointU;
+      gl.useProgram(p.point.program);
+      const u = p.point.u;
       gl.uniform2f(u.uViewport!, this.width, this.height);
       gl.uniform1f(u.uIntensityScale!, intensityScale);
       gl.bindVertexArray(this.exactVao);
@@ -259,8 +344,8 @@ export class Renderer {
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, f.exact.instanceCount);
       gl.bindVertexArray(null);
     } else {
-      gl.useProgram(p.star);
-      const u = p.starU;
+      gl.useProgram(p.star.program);
+      const u = p.star.u;
       const fr = f.frame;
       gl.uniformMatrix3fv(u.uToHorizon!, false, mat3ColumnMajor(fr.toHorizon));
       gl.uniform3f(u.uBeta!, fr.beta[0], fr.beta[1], fr.beta[2]);
@@ -294,13 +379,81 @@ export class Renderer {
     // 色调映射到画布
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.width, this.height);
-    gl.useProgram(p.tone);
+    gl.useProgram(p.tone.program);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.target.tex);
-    gl.uniform1i(p.toneU.uImage!, 0);
-    gl.uniform1f(p.toneU.uExposure!, exposureForSkyLuminance(f.skyLuminance));
+    gl.uniform1i(p.tone.u.uImage!, 0);
+    gl.uniform1f(p.tone.u.uExposure!, exposureForSkyLuminance(f.skyLuminance));
     gl.bindVertexArray(this.toneVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+
+    // 显示空间：网格与星座线 → 地面 → 地平线
+    if (!f.lines && !f.ground && !f.overLines) return;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    if (f.lines) this.drawLines(p.line, f.lines);
+    if (f.ground) this.drawGround(p.ground, f.ground, f.basis, f.scale);
+    if (f.overLines) this.drawLines(p.line, f.overLines);
+    gl.disable(gl.BLEND);
+  }
+
+  /** 天空背景（HDR，覆盖整个目标）。 */
+  private drawSky(prog: Program, f: RenderFrame, exposure: number): void {
+    const gl = this.gl;
+    const s = f.sky!;
+    gl.disable(gl.BLEND);
+    gl.useProgram(prog.program);
+    const u = prog.u;
+    gl.uniform2f(u.uScale2!, f.scale, f.scale);
+    gl.uniform3f(u.uCenter!, f.basis.center[0], f.basis.center[1], f.basis.center[2]);
+    gl.uniform3f(u.uRight!, f.basis.right[0], f.basis.right[1], f.basis.right[2]);
+    gl.uniform3f(u.uUp!, f.basis.up[0], f.basis.up[1], f.basis.up[2]);
+    gl.uniform3f(u.uSunDir!, s.sunDir[0], s.sunDir[1], s.sunDir[2]);
+    gl.uniform3f(u.uMoonDir!, s.moonDir[0], s.moonDir[1], s.moonDir[2]);
+    gl.uniform1f(u.uMoonIllum!, s.moonIllum);
+    gl.uniform1f(u.uExtinction!, s.extinction);
+    gl.uniform1f(u.uSkyScale!, s.skyScale * exposure);
+    gl.uniform1f(u.uAtmosphere!, 1);
+    gl.uniform1f(u.uLumMag0!, LUMINANCE_PER_MAG0);
+    gl.uniform1f(u.uMoonGlow!, MOON_GLOW_LUMINANCE);
+    gl.bindVertexArray(this.toneVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+
+  private drawGround(prog: Program, g: GroundPass, basis: ViewBasis, scale: number): void {
+    const gl = this.gl;
+    gl.useProgram(prog.program);
+    const u = prog.u;
+    // 一像素的角尺寸：屏幕高度上视场角约为 fov（视场角定义为上下边缘的张角）
+    gl.uniform2f(u.uScale2!, scale, scale);
+    gl.uniform3f(u.uCenter!, basis.center[0], basis.center[1], basis.center[2]);
+    gl.uniform3f(u.uRight!, basis.right[0], basis.right[1], basis.right[2]);
+    gl.uniform3f(u.uUp!, basis.up[0], basis.up[1], basis.up[2]);
+    gl.uniform3f(u.uGroundColor!, g.color[0], g.color[1], g.color[2]);
+    gl.uniform1f(u.uHorizonRad!, g.horizonRad);
+    gl.uniform1f(u.uEdgeRad!, 1 / (scale * this.height));
+    gl.bindVertexArray(this.toneVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+
+  private drawLines(prog: Program, pass: LinePass): void {
+    const gl = this.gl;
+    const batch = pass.batch;
+    if (batch.count === 0) return;
+    gl.useProgram(prog.program);
+    const u = prog.u;
+    const half = (pass.widthPx * this.dpr) / 2;
+    gl.uniform2f(u.uViewport!, this.width, this.height);
+    gl.uniform1f(u.uHalfWidthPx!, half);
+    gl.uniform1f(u.uExtendPx!, half + 0.75);
+    gl.uniform3f(u.uColor!, pass.color[0], pass.color[1], pass.color[2]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, batch.bytes, gl.STREAM_DRAW);
+    gl.bindVertexArray(this.lineVao);
+    gl.drawArrays(gl.TRIANGLES, 0, batch.count);
     gl.bindVertexArray(null);
   }
 
@@ -309,14 +462,14 @@ export class Renderer {
     this.dropTileResources();
     this.deleteTarget();
     if (this.progs) {
-      gl.deleteProgram(this.progs.star);
-      gl.deleteProgram(this.progs.point);
-      gl.deleteProgram(this.progs.tone);
+      for (const p of Object.values(this.progs)) gl.deleteProgram(p.program);
     }
     if (this.lutTex) gl.deleteTexture(this.lutTex);
     if (this.exactBuffer) gl.deleteBuffer(this.exactBuffer);
     if (this.exactVao) gl.deleteVertexArray(this.exactVao);
     if (this.toneVao) gl.deleteVertexArray(this.toneVao);
+    if (this.lineBuffer) gl.deleteBuffer(this.lineBuffer);
+    if (this.lineVao) gl.deleteVertexArray(this.lineVao);
     this.progs = null;
   }
 }
