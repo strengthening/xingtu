@@ -43,8 +43,18 @@ export interface Ut1Sample {
   final: boolean;
 }
 
+export interface PolarSample {
+  mjd: number;
+  /** 极移 x（角秒） */
+  x: number;
+  /** 极移 y（角秒） */
+  y: number;
+}
+
 export interface IersParseResult {
   ut1: Ut1Sample[];
+  /** 极移抽样（每 polarStep 天一条） */
+  polar: PolarSample[];
   firstMjd: number;
   lastMjd: number;
   /** 每个 1973 年后的闰秒时刻 UT1−UTC 的跳变量（应 ≈ +1 s） */
@@ -65,8 +75,13 @@ export interface IersParseResult {
  * @param stepBefore 2005 年前每隔多少天取一个样本
  * @param stepAfter  2005 年后每隔多少天取一个样本
  */
-export function parseIersFinals(file: string, stepBefore = 10, stepAfter = 4): IersParseResult {
-  const rows: Ut1Sample[] = [];
+export function parseIersFinals(
+  file: string,
+  stepBefore = 10,
+  stepAfter = 4,
+  polarStep = 30,
+): IersParseResult {
+  const rows: (Ut1Sample & { x: number | null; y: number | null })[] = [];
   const text = readFileSync(file, 'utf8');
   const lines = text.split('\n');
   for (const raw of lines) {
@@ -79,7 +94,15 @@ export function parseIersFinals(file: string, stepBefore = 10, stepAfter = 4): I
     if (!Number.isInteger(mjd) || !Number.isFinite(delta) || Math.abs(delta) > 1.2) {
       throw new Error(`IERS 数据行无法解析：${JSON.stringify(raw)}`);
     }
-    rows.push({ mjd, delta, final: raw[95] !== 'P' });
+    const xText = raw.slice(18, 27).trim();
+    const yText = raw.slice(37, 46).trim();
+    rows.push({
+      mjd,
+      delta,
+      final: raw[95] !== 'P',
+      x: xText.length === 0 ? null : Number(xText),
+      y: yText.length === 0 ? null : Number(yText),
+    });
   }
   if (rows.length < 1000) throw new Error(`IERS 文件行数异常：${rows.length}`);
   for (let i = 1; i < rows.length; i++) {
@@ -119,8 +142,20 @@ export function parseIersFinals(file: string, stepBefore = 10, stepAfter = 4): I
     ut1.push(before, { mjd: leap.mjd, delta: before.delta, final: before.final }, rows[i]!);
   }
   ut1.sort((x, y) => x.mjd - y.mjd); // 稳定排序：同一天的“旧值”仍在“新值”之前
+
+  // 极移变化缓慢（周年 + 钱德勒摆动，幅度 ~0.1″），每 30 天取样一条做线性插值即可（误差 < 0.005″）
+  const polar: PolarSample[] = [];
+  let lastPolar = -Infinity;
+  for (const r of rows) {
+    if (r.x === null || r.y === null) continue;
+    if (r.mjd - lastPolar >= polarStep || r === rows[rows.length - 1]) {
+      polar.push({ mjd: r.mjd, x: r.x, y: r.y });
+      lastPolar = r.mjd;
+    }
+  }
   return {
     ut1,
+    polar,
     firstMjd: rows[0]!.mjd,
     lastMjd: rows[rows.length - 1]!.mjd,
     leapJumps,

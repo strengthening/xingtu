@@ -21,6 +21,7 @@
     "test:watch": "vitest",
     "data:fetch": "tsx scripts/fetch-data.ts",
     "data:tables": "tsx scripts/build-tables.ts",
+    "data:refs": "tsx scripts/fetch-test-refs.ts",
     "data:stars": "tsx scripts/build-stars.ts",
     "data:sky": "tsx scripts/build-sky.ts",
     "data:verify": "tsx scripts/verify-data.ts",

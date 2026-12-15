@@ -27,7 +27,7 @@ import { ELP_CONSTANTS, parseElp82b } from './lib/parse-elp.ts';
 import { KNOWN_LEAP_SECONDS, parseIersFinals } from './lib/parse-iers.ts';
 
 // ---- 截断水平 -------------------------------------------------------------
-/** VSOP87：T 的幂为 k 的项需满足 |A| ≥ VSOP_MIN_AMP / 3^k（AU），即 |T| = 3 时单项贡献 ≥ 1e-8 AU。 */
+/** VSOP87：T 的幂为 k 的项需满足 |A| ≥ VSOP_MIN_AMP / 3^k（AU），即 |T| = 3 千年时单项贡献 ≥ 1e-8 AU。 */
 const VSOP_MIN_AMP = 1e-8;
 /** ELP82B：与官方 Fortran 的 prec 同义。经纬度阈值 = prec·206264.8″，距离阈值 = prec·384747.98 km。 */
 const ELP_PREC = 1e-8;
@@ -162,7 +162,7 @@ console.log('生成天文系数表 …\n');
   lines.push('// prettier-ignore');
   let totalKept = 0;
   let totalAll = 0;
-  const sampleTs = [-4, -3, -2, -1, -0.5, 0, 0.5, 1, 2, 3, 4];
+  const sampleTs = [-1, -0.75, -0.5, -0.25, -0.1, 0, 0.1, 0.25, 0.5, 0.75, 1]; // 儒略千年：1000–3000 年
   // 每个天体的 [完整表, 截断表, 写出的文字]：写出后再用运行时求值器核对
   const prepared: { full: Float64Array; cut: Float64Array; literal: string }[] = [];
   for (const body of [...BODY_NAMES, 'sun'] as const) {
@@ -199,8 +199,15 @@ console.log('生成天文系数表 …\n');
       }
     }
   }
+  // 绝对值检查：地球日心距离应在 0.98–1.02 AU（防止变量编号、单位之类的系统性错误）
+  const { vsopPosition } = await import('../src/astro/vsop87.ts');
+  for (const t of sampleTs) {
+    const r = vsopPosition('ear', t);
+    const d = Math.hypot(r[0], r[1], r[2]);
+    if (Math.abs(d - 1) > 0.02) throw new Error(`地球日心距离异常：T=${t} 时为 ${d} AU`);
+  }
   console.log(
-    `  截断误差实测（T ∈ [−4, 4]，9 个天体）：仅截断 ≤ ${worstCut.toExponential(2)} AU（${(worstCut * ARCSEC_PER_RAD).toFixed(4)}″ @1 AU），` +
+    `  截断误差实测（T ∈ [−1, 1] 千年，9 个天体）：仅截断 ≤ ${worstCut.toExponential(2)} AU（${(worstCut * ARCSEC_PER_RAD).toFixed(4)}″ @1 AU），` +
       `含文字舍入 ≤ ${worstRounded.toExponential(2)} AU（${(worstRounded * ARCSEC_PER_RAD).toFixed(4)}″）`,
   );
 }
@@ -286,7 +293,9 @@ console.log('生成天文系数表 …\n');
 {
   const iers = parseIersFinals(`${RAW_DIR}/iers/finals2000A.all`);
   const lines: string[] = [banner];
-  lines.push('// 来源：闰秒表为 IERS / IETF 公布值；UT1−UTC 精简自 IERS finals2000A.all（USNO）。');
+  lines.push(
+    '// 来源：闰秒表为 IERS / IETF 公布值；UT1−UTC 与极移精简自 IERS finals2000A.all（USNO）。',
+  );
   lines.push(`// 数据范围 MJD ${iers.firstMjd}–${iers.lastMjd}（末尾为 IERS 预报值）。`, '');
   lines.push('// prettier-ignore');
   lines.push('/** 闰秒：[生效日 MJD（UTC 0 时）, 生效后的 TAI−UTC（秒）]，1972 年起。 */');
@@ -305,8 +314,21 @@ console.log('生成天文系数表 …\n');
     );
   }
   lines.push('];', '');
+  lines.push('/** 极移：[MJD, x″, y″]，按 MJD 升序，每 30 天一条。 */');
+  lines.push('export const POLAR_MOTION: readonly (readonly [number, number, number])[] = [');
+  for (let i = 0; i < iers.polar.length; i += 8) {
+    lines.push(
+      `  ${iers.polar
+        .slice(i, i + 8)
+        .map((p) => `[${p.mjd}, ${p.x.toFixed(4)}, ${p.y.toFixed(4)}]`)
+        .join(', ')},`,
+    );
+  }
+  lines.push('];', '');
   writeFile('eop.ts', lines.join('\n'));
-  console.log(`  EOP：闰秒 ${KNOWN_LEAP_SECONDS.length} 条，UT1−UTC 样本 ${iers.ut1.length} 条`);
+  console.log(
+    `  EOP：闰秒 ${KNOWN_LEAP_SECONDS.length} 条，UT1−UTC 样本 ${iers.ut1.length} 条，极移样本 ${iers.polar.length} 条`,
+  );
   // 与闰秒表交叉核对：UT1−UTC 以当天生效的 TAI−UTC 为准，所以每个闰秒时刻应跳 +1 s
   let bad = 0;
   for (const { mjd, jump } of iers.leapJumps) {

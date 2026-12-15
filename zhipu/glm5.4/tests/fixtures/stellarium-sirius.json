@@ -1,0 +1,18 @@
+{
+  "source": "Stellarium Web（https://stellarium-web.org/），2026-12-15 在浏览器中读取的对象信息",
+  "object": "Sirius（α CMa，HIP 32349）",
+  "utc": "2026-01-01T18:00:00Z",
+  "localTime": "2026-01-02 02:00:00 UTC+8",
+  "observer": {
+    "latDeg": 31.22222,
+    "lonDeg": 121.45806,
+    "elevationM": 4,
+    "note": "Stellarium Web 地点对话框的 GeoNames “Shanghai, China”"
+  },
+  "azDeg": 216.54905556,
+  "altDeg": 33.42219444,
+  "raHoursOfDate": 6.77205556,
+  "decDegOfDate": -16.75202778,
+  "magnitude": -1.45,
+  "notes": "Az/Alt 为 Stellarium 默认设置（大气开启）下显示的视高度角与方位角，即已含大气折射；RA/Dec 为当日视坐标。"
+}
