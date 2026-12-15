@@ -49,6 +49,8 @@ pnpm build           # 类型检查 + 生产构建 → dist/
 
 **原始数据放在 `data/raw/`，生成结果放在 `data/build/`，两者都不进 git（见 `.gitignore`），也不进前端源码目录**；全部由 `scripts/` 下的脚本离线、可重复地生成。
 
+唯一的例外是历表系数表（`src/astro/tables/`，VSOP87 / ELP-82B / ERFA / IERS 的截断项，约 1 MB）：它们是算法常量而不是数据集，天文核心在启动时同步用到，所以由 `pnpm data:tables` 可重复生成后以 TS 源码形式随代码提交——与 ERFA、SOFA 自己把系数写在源码里的做法相同。
+
 ### 数据来源与许可（详见 `src/data/sources.ts`，页面「数据来源」面板也由它生成）
 
 | 数据                     | 来源                                                    | 许可                                                                   |
